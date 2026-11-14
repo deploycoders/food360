@@ -13,6 +13,9 @@
   --color-bg-surface: #ffffff;
   --color-bg-subtle: #f5f5f5;
   --color-bg-banner: #f5f5f5;
+  --color-action-primary-bg: #171717;
+  --color-action-primary-hover: #262626;
+  --color-action-primary-text: #ffffff;
 
   /* 30% SECUNDARIO: Estructura, Verde Bosque Profundo y Textos */
   --color-forest: #171717;
@@ -41,6 +44,10 @@
 }
 
 .dark {
+  /* Acciones principales */
+  --color-action-primary-bg: #262626;
+  --color-action-primary-hover: #404040;
+  --color-action-primary-text: #ffffff;
   --color-bg-base: #0a0a0a;
   --color-bg-surface: #141414;
   --color-bg-subtle: #1a1a1a;

@@ -2,8 +2,8 @@
   "exclude": ["node_modules"],
   "extends": "@repo/typescript-config/nextjs.json",
   "compilerOptions": {
+    "target": "ES2017",
     "outDir": "dist",
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     },
@@ -14,7 +14,6 @@
     "next.config.ts",
     "next-env.d.ts",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts",
-    "proxy.ts"
+    ".next/dev/types/**/*.ts"
   ]
 }

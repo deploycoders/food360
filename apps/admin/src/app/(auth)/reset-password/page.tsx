@@ -56,9 +56,7 @@ export default function ResetPasswordPage() {
     // AuthProvider keeps the resulting PASSWORD_RECOVERY event in memory.
     const timeout = window.setTimeout(() => {
       if (!passwordRecovery) {
-        setStatus((current) =>
-          current === "completed" ? current : "invalid",
-        );
+        setStatus((current) => (current === "completed" ? current : "invalid"));
       }
     }, 1500);
 
@@ -92,20 +90,24 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return;
+    void supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
 
-      if (error) console.error("Error verificando sesión de recuperación:", error);
-      if (data.session?.user.id === passwordRecovery.userId && !error) {
-        setStatus("ready");
-      } else {
+        if (error)
+          console.error("Error verificando sesión de recuperación:", error);
+        if (data.session?.user.id === passwordRecovery.userId && !error) {
+          setStatus("ready");
+        } else {
+          setStatus("invalid");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        console.error("Error leyendo la sesión de recuperación:", error);
         setStatus("invalid");
-      }
-    }).catch((error: unknown) => {
-      if (!active) return;
-      console.error("Error leyendo la sesión de recuperación:", error);
-      setStatus("invalid");
-    });
+      });
 
     return () => {
       active = false;
@@ -158,7 +160,9 @@ export default function ResetPasswordPage() {
 
       if (!hasValidRecoverySession) {
         setStatus("invalid");
-        setErrorMessage("Tu sesión de recuperación expiró. Solicita un enlace nuevo.");
+        setErrorMessage(
+          "Tu sesión de recuperación expiró. Solicita un enlace nuevo.",
+        );
         return;
       }
 
