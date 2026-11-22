@@ -13,6 +13,7 @@ import { useTenant } from '@/context/TenantContext';
 import {
   readJsonSessionStorage,
   writeJsonSessionStorage,
+  removeSessionStorage,
 } from '@/lib/session-storage';
 
 interface CartContextType {
@@ -33,7 +34,38 @@ interface CartContextType {
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
 function cartStorageKey(restaurantPublicId: string) {
-  return `food360.cart.${restaurantPublicId}`;
+  return `food360:cart:v1:${restaurantPublicId}`;
+}
+
+function normalizeStoredCart(value: unknown): CartItem[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((entry): CartItem[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const candidate = entry as { menuItem?: unknown; quantity?: unknown };
+    if (!candidate.menuItem || typeof candidate.menuItem !== "object") return [];
+    const item = candidate.menuItem as Partial<MenuItem>;
+    if (
+      typeof item.id !== "string" ||
+      !item.id ||
+      typeof item.name !== "string" ||
+      typeof item.description !== "string" ||
+      typeof item.price !== "number" ||
+      !Number.isFinite(item.price) ||
+      item.price < 0 ||
+      typeof item.category !== "string" ||
+      typeof item.image !== "string" ||
+      typeof item.available !== "boolean" ||
+      typeof candidate.quantity !== "number" ||
+      !Number.isSafeInteger(candidate.quantity) ||
+      candidate.quantity < 1 ||
+      candidate.quantity > 99
+    ) {
+      return [];
+    }
+
+    return [{ menuItem: item as MenuItem, quantity: candidate.quantity }];
+  });
 }
 
 export function CartProvider({ children }: { children: ReactNode }) {
@@ -61,7 +93,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const stored = readJsonSessionStorage<CartItem[]>(
         cartStorageKey(restaurantPublicId),
       );
-      setItems(Array.isArray(stored) ? stored : []);
+      const legacy = stored === null
+        ? readJsonSessionStorage<unknown>(`food360.cart.${restaurantPublicId}`)
+        : null;
+      const normalized = normalizeStoredCart(stored ?? legacy);
+      setItems(normalized);
+      if (legacy !== null) {
+        writeJsonSessionStorage(cartStorageKey(restaurantPublicId), normalized);
+        removeSessionStorage(`food360.cart.${restaurantPublicId}`);
+      }
       setLoadedScope(restaurantPublicId);
       setIsHydrated(true);
     });
@@ -87,7 +127,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         if (existing) {
           return prev.map((item) =>
             item.menuItem.id === menuItem.id
-              ? { ...item, quantity: item.quantity + 1 }
+              ? { ...item, quantity: Math.min(99, item.quantity + 1) }
               : item,
           );
         }
@@ -116,7 +156,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
       }
       setItems((prev) =>
         prev.map((item) =>
-          item.menuItem.id === menuItemId ? { ...item, quantity } : item,
+          item.menuItem.id === menuItemId
+            ? { ...item, quantity: Math.min(99, quantity) }
+            : item,
         ),
       );
     },

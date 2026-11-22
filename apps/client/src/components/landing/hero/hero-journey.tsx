@@ -39,7 +39,6 @@ function JourneyTrackPanel({
   onSelect,
 }: JourneyTrackPanelProps) {
   const inset = `${50 / track.steps.length}%`;
-  const progress = getTrackProgress(track, activeStepId);
 
   return (
     <section

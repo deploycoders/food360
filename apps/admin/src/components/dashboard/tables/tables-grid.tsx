@@ -1,7 +1,5 @@
 "use client";
 
-import React from "react";
-
 import type { Table } from "@food360/types";
 
 import { TableCard } from "./table-card";
@@ -12,6 +10,7 @@ interface TablesGridProps {
   onEdit: (table: Table) => void;
   onDelete: (table: Table) => void;
   onShowQr: (table: Table) => void;
+  onViewSession: (table: Table) => void;
 }
 
 export function TablesGrid({
@@ -20,6 +19,7 @@ export function TablesGrid({
   onEdit,
   onDelete,
   onShowQr,
+  onViewSession,
 }: TablesGridProps) {
   if (tables.length === 0) {
     return (
@@ -53,6 +53,7 @@ export function TablesGrid({
           onEdit={onEdit}
           onDelete={onDelete}
           onShowQr={onShowQr}
+          onViewSession={onViewSession}
         />
       ))}
     </div>

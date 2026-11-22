@@ -13,24 +13,34 @@ const VALID_RESTAURANT_ID = "d79e889e-fa24-4303-adb0-a6da1cf8abdd";
 const VALID_PRODUCT_ID = "04f5fa2b-608a-4e4e-898b-550afcf0a19e";
 const VALID_PRODUCT_ID_2 = "79ae36e9-046f-46f4-af55-ce805252aa32";
 const VALID_TABLE_CODE = "t_SG-yedFvKz4";
+const VALID_IDEMPOTENCY_KEY = "10000000-0000-4000-8000-000000000001";
+const VALID_TRACKING_TOKEN = "a".repeat(43);
 
 const MOCK_ORDER_ID = "2c4e35aa-e892-4522-86c9-e74c15c49ca9";
 const MOCK_SCHEDULED_FOR = "2026-11-06T00:30:00+00:00";
 
 describe("Public Orders API (POST /api/v1/public/orders)", () => {
   const app = createServer();
-  let rpcSpy: any;
+  let rpcSpy: ReturnType<typeof jest.spyOn>;
 
   beforeEach(() => {
     orderRateLimiter.reset();
     jest.restoreAllMocks();
     rpcSpy = jest.spyOn(publicOrderDb, "createOrderRpc");
+    jest.spyOn(publicOrderDb, "getPublicOrderCode").mockResolvedValue({
+      data: {
+        public_order_code: "F360-000128",
+        order_items: [{ product_id: VALID_PRODUCT_ID, product_name: "Producto", quantity: 1, unit_price: 12 }],
+      }, error: null,
+    } as never);
   });
 
   const baseOrderPayload = {
     restaurant_public_id: VALID_RESTAURANT_ID,
     full_name: "Cliente de prueba",
     phone: "+584141234567",
+    idempotency_key: VALID_IDEMPOTENCY_KEY,
+    tracking_token: VALID_TRACKING_TOKEN,
     origin: "DINE_IN",
     table_public_code: VALID_TABLE_CODE,
     items: [
@@ -101,9 +111,53 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
+    expect(res.body.data.public_order_code).toBe("F360-000128");
+    expect(res.body.data.public_order_code).not.toBe(res.body.data.order_id);
     expect(res.body.data.order_id).toBe(MOCK_ORDER_ID);
     expect(res.body.data.status).toBe("PENDING");
     expect(res.body.data.scheduled_for).toBeNull();
+  });
+
+  it("requires a delivery address before executing the RPC", async () => {
+    const res = await supertest(app)
+      .post("/api/v1/public/orders")
+      .send({ ...baseOrderPayload, origin: "DELIVERY", table_public_code: null });
+
+    expect(res.status).toBe(400);
+    expect(rpcSpy).not.toHaveBeenCalled();
+  });
+
+  it("sends delivery details and idempotency credentials to the server RPC", async () => {
+    rpcSpy.mockResolvedValueOnce({
+      data: {
+        order_id: MOCK_ORDER_ID,
+        origin: "DELIVERY",
+        table_number: null,
+        status: "PENDING",
+        total_amount: 24.5,
+        item_count: 2,
+        scheduled_for: null,
+      },
+      error: null,
+    });
+
+    const res = await supertest(app)
+      .post("/api/v1/public/orders")
+      .send({
+        ...baseOrderPayload,
+        origin: "DELIVERY",
+        table_public_code: null,
+        delivery_address: "Av. Principal, edificio 5, Caracas",
+        delivery_instructions: "Tocar el timbre",
+      });
+
+    expect(res.status).toBe(201);
+    expect(rpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+      p_delivery_address: "Av. Principal, edificio 5, Caracas",
+      p_delivery_instructions: "Tocar el timbre",
+      p_idempotency_key: VALID_IDEMPOTENCY_KEY,
+      p_tracking_token: VALID_TRACKING_TOKEN,
+    }));
   });
 
   // 4. Productos inexistentes
@@ -513,6 +567,7 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
         ...baseOrderPayload,
         origin: "DELIVERY",
         table_public_code: undefined,
+        delivery_address: "Av. Principal, edificio 4, Caracas",
       });
 
     expect(res.status).toBe(201);
@@ -680,6 +735,8 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
         restaurant_public_id: VALID_RESTAURANT_ID,
         full_name: "Cliente Final",
         phone: "+584140001122",
+        idempotency_key: VALID_IDEMPOTENCY_KEY,
+        tracking_token: VALID_TRACKING_TOKEN,
         origin: "DINE_IN",
         table_public_code: VALID_TABLE_CODE,
         items: [
@@ -695,6 +752,8 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
       success: true,
       data: {
         order_id: "8c4e35aa-e892-4522-86c9-e74c15c49ca9",
+        public_order_code: "F360-000128",
+        items: [{ product_id: VALID_PRODUCT_ID, name: "Producto", quantity: 1, unit_price: 12, subtotal: 12 }],
         origin: "DINE_IN",
         table_number: 3,
         status: "PENDING",
@@ -726,6 +785,8 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
         restaurantPublicId: VALID_RESTAURANT_ID,
         fullName: "Cliente CamelCase",
         phone: "+584141112233",
+        idempotencyKey: VALID_IDEMPOTENCY_KEY,
+        trackingToken: VALID_TRACKING_TOKEN,
         origin: "DINE_IN",
         tablePublicCode: VALID_TABLE_CODE,
         cedula: "V-12345678",

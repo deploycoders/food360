@@ -1,4 +1,14 @@
 /** @type {import("eslint").Linter.Config} */
-import { config } from "@repo/eslint-config";
+import { defineConfig } from "eslint/config";
+import { config } from "@repo/eslint-config/next";
 
-export default config;
+export default defineConfig(
+  config,
+  {
+    settings: {
+      react: {
+        version: "detect",
+      },
+    },
+  },
+);

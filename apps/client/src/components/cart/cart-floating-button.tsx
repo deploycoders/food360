@@ -2,17 +2,21 @@
 
 import Link from "next/link";
 import { useCart } from "@/context/CartContext";
+import { useTenant } from "@/context/TenantContext";
+import { getRestaurantPath } from "@/lib/restaurant-navigation";
 import { formatCurrency } from "@/lib/formatters";
 
 export default function CartFloatingButton() {
   const { totalItems, totalPrice } = useCart();
+  const { slug } = useTenant();
+  const cartHref = getRestaurantPath("/cart", slug);
 
   if (totalItems === 0) return null;
 
   return (
     <div className="fixed bottom-6 inset-x-0 flex justify-center z-40 px-4 pointer-events-none">
       <Link
-        href="/cart"
+        href={cartHref}
         className="pointer-events-auto flex items-center justify-between gap-4 w-full max-w-sm
           px-5 py-4 rounded-2xl btn-primary
           shadow-2xl shadow-black/50

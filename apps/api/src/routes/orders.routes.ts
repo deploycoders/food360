@@ -4,446 +4,6 @@ import { hasPermission } from "@food360/types";
 
 export const ordersRouter: Router = Router();
 
-interface CreateOrderItemInput {
-  product_id: string;
-  quantity: number;
-}
-
-interface CreateOrderBody {
-  phone?: string;
-  full_name?: string;
-  origin?: string;
-  table_id?: string | null;
-  items?: CreateOrderItemInput[];
-}
-
-/**
- * @openapi
- * /api/v1/orders:
- *   post:
- *     summary: Crear una nueva orden
- *     tags:
- *       - Orders
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - restaurant_id
- *               - phone
- *               - full_name
- *               - origin
- *               - total_amount
- *               - items
- *             properties:
- *               restaurant_id:
- *                 type: string
- *                 example: d79e889e-fa24-4303-adb0-a6da1cf8abdd
- *               phone:
- *                 type: string
- *                 example: "+584120000000"
- *               full_name:
- *                 type: string
- *                 example: Cliente Prueba
- *               origin:
- *                 type: string
- *                 example: DINE_IN
- *               total_amount:
- *                 type: number
- *                 example: 24.50
- *               items:
- *                 type: array
- *                 items:
- *                   type: object
- *                   properties:
- *                     product_id:
- *                       type: string
- *                       example: 04f5fa2b-608a-4e4e-898b-550afcf0a19e
- *                     quantity:
- *                       type: integer
- *                       example: 2
- *                     unit_price:
- *                       type: number
- *                       example: 12.25
- *     responses:
- *       201:
- *         description: Orden creada exitosamente
- *       400:
- *         description: Faltan campos requeridos
- *       500:
- *         description: Error interno del servidor
- */
-
-ordersRouter.post("/", async (req: Request, res: Response) => {
-  const body = req.body as CreateOrderBody;
-
-  const restaurantId = req.restaurantId;
-  const { phone, full_name, origin, table_id, items } = body;
-
-  if (!hasPermission(req.userRole, "orders.create")) {
-    return res.status(403).json({
-      success: false,
-      error: "You do not have permission to create orders",
-    });
-  }
-
-  if (
-    !restaurantId ||
-    typeof phone !== "string" ||
-    !phone.trim() ||
-    typeof full_name !== "string" ||
-    !full_name.trim() ||
-    typeof origin !== "string" ||
-    !origin.trim() ||
-    !Array.isArray(items) ||
-    items.length === 0
-  ) {
-    return res.status(400).json({
-      success: false,
-      error: "phone, full_name, origin and items are required",
-    });
-  }
-
-  const normalizedOrigin = origin.trim().toUpperCase();
-
-  const allowedOrigins = new Set(["DINE_IN", "TAKEAWAY", "DELIVERY"]);
-
-  if (!allowedOrigins.has(normalizedOrigin)) {
-    return res.status(400).json({
-      success: false,
-      error: "Invalid order origin",
-      allowed_origins: Array.from(allowedOrigins),
-    });
-  }
-
-  // Solo los pedidos en mesa pueden tener table_id.
-  // Los otros orígenes siempre se guardan con table_id = null.
-  let tableId: string | null = null;
-
-  if (normalizedOrigin === "DINE_IN") {
-    const uuidPattern =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (typeof table_id !== "string" || !uuidPattern.test(table_id.trim())) {
-      return res.status(400).json({
-        success: false,
-        error: "A valid table_id is required for DINE_IN orders",
-      });
-    }
-
-    tableId = table_id.trim();
-  }
-
-  const invalidItem = items.some(
-    (item) =>
-      !item ||
-      typeof item.product_id !== "string" ||
-      !item.product_id.trim() ||
-      !Number.isSafeInteger(item.quantity) ||
-      item.quantity <= 0,
-  );
-
-  if (invalidItem) {
-    return res.status(400).json({
-      success: false,
-      error: "Each item must have a product_id and a positive integer quantity",
-    });
-  }
-
-  try {
-    // Verificar que la mesa exista y pertenezca al restaurante
-    // asociado a la sesión autenticada.
-    if (tableId) {
-      const { data: selectedTable, error: tableError } = await supabaseAdmin
-        .from("tables")
-        .select("id")
-        .eq("id", tableId)
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle();
-
-      if (tableError) throw tableError;
-
-      if (!selectedTable) {
-        return res.status(400).json({
-          success: false,
-          error: "The selected table does not belong to this restaurant",
-        });
-      }
-    }
-
-    // Consultar los productos en la base de datos.
-    // El cliente no decide los precios definitivos.
-    const productIds = Array.from(
-      new Set(items.map((item) => item.product_id)),
-    );
-
-    const { data: products, error: productsError } = await supabaseAdmin
-      .from("products")
-      .select("id, restaurant_id, name, price, is_active, is_out_of_stock")
-      .eq("restaurant_id", restaurantId)
-      .in("id", productIds);
-
-    if (productsError) throw productsError;
-
-    if (!products || products.length !== productIds.length) {
-      return res.status(400).json({
-        success: false,
-        error: "One or more products do not belong to this restaurant",
-      });
-    }
-
-    const productMap = new Map(
-      products.map((product) => [product.id, product]),
-    );
-
-    for (const item of items) {
-      const product = productMap.get(item.product_id);
-
-      if (!product) {
-        return res.status(400).json({
-          success: false,
-          error: "Product not found",
-        });
-      }
-
-      if (!product.is_active || product.is_out_of_stock) {
-        return res.status(400).json({
-          success: false,
-          error: `Product "${product.name}" is inactive or out of stock`,
-        });
-      }
-
-      if (
-        !Number.isFinite(Number(product.price)) ||
-        Number(product.price) < 0
-      ) {
-        return res.status(400).json({
-          success: false,
-          error: `Product "${product.name}" has an invalid price`,
-        });
-      }
-    }
-
-    const orderItems = items.map((item) => {
-      const product = productMap.get(item.product_id)!;
-
-      return {
-        product_id: product.id,
-        product_name: product.name,
-        quantity: item.quantity,
-        unit_price: Number(product.price),
-      };
-    });
-
-    const totalAmount = orderItems.reduce(
-      (total, item) => total + item.unit_price * item.quantity,
-      0,
-    );
-
-    // Buscar o crear el cliente dentro del restaurante autenticado.
-    const normalizedPhone = phone.trim();
-
-    const { data: existingCustomer, error: customerLookupError } =
-      await supabaseAdmin
-        .from("customers")
-        .select("id")
-        .eq("restaurant_id", restaurantId)
-        .eq("phone", normalizedPhone)
-        .maybeSingle();
-
-    if (customerLookupError) throw customerLookupError;
-
-    let customerId = existingCustomer?.id ?? null;
-
-    if (!customerId) {
-      const { data: newCustomer, error: customerInsertError } =
-        await supabaseAdmin
-          .from("customers")
-          .insert({
-            restaurant_id: restaurantId,
-            phone: normalizedPhone,
-            full_name: full_name.trim(),
-          })
-          .select("id")
-          .single();
-
-      if (customerInsertError) throw customerInsertError;
-
-      customerId = newCustomer.id;
-    }
-
-    // Guardar el identificador de la mesa junto al pedido.
-    const { data: order, error: orderError } = await supabaseAdmin
-      .from("orders")
-      .insert({
-        restaurant_id: restaurantId,
-        customer_id: customerId,
-        table_id: tableId,
-        origin: normalizedOrigin,
-        total_amount: totalAmount,
-        status: "PENDING",
-      })
-      .select("id, table_id, origin, status, total_amount")
-      .single();
-
-    if (orderError) throw orderError;
-
-    // Insertar los artículos del pedido.
-    const { error: itemsError } = await supabaseAdmin
-      .from("order_items")
-      .insert(
-        orderItems.map((item) => ({
-          ...item,
-          order_id: order.id,
-        })),
-      );
-
-    if (itemsError) {
-      // Si falla la inserción de artículos, eliminar el pedido
-      // incompleto para no dejarlo sin sus líneas.
-      const { error: rollbackError } = await supabaseAdmin
-        .from("orders")
-        .delete()
-        .eq("id", order.id)
-        .eq("restaurant_id", restaurantId);
-
-      if (rollbackError) {
-        console.error("Error al revertir la orden incompleta:", rollbackError);
-      }
-
-      throw itemsError;
-    }
-
-    return res.status(201).json({
-      success: true,
-      order_id: order.id,
-      table_id: order.table_id,
-      origin: order.origin,
-      status: order.status,
-      total_amount: Number(order.total_amount),
-    });
-  } catch (error: unknown) {
-    console.error("Error al crear la orden:", error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Unable to create order",
-    });
-  }
-});
-
-/**
- * @openapi
- * /api/v1/orders:
- *   get:
- *     summary: Obtener lista de órdenes de un restaurante
- *     tags:
- *       - Orders
- *     parameters:
- *       - in: query
- *         name: restaurant_id
- *         required: true
- *         schema:
- *           type: string
- *         example: d79e889e-fa24-4303-adb0-a6da1cf8abdd
- *     responses:
- *       200:
- *         description: Lista de órdenes devuelta con éxito
- *       400:
- *         description: El parámetro restaurant_id es obligatorio
- *       500:
- *         description: Error interno del servidor
- */
-ordersRouter.get("/", async (req: Request, res: Response) => {
-  const restaurant_id = req.restaurantId;
-
-  try {
-    const { data: orders, error } = await supabaseAdmin
-      .from("orders")
-      .select("*, customers(*), order_items(*)")
-      .eq("restaurant_id", restaurant_id)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-
-    return res.json({ success: true, data: orders });
-  } catch (error: any) {
-    return res.status(500).json({ success: false, error: error?.message });
-  }
-});
-
-ordersRouter.get("/:id", async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const restaurantId = req.restaurantId;
-
-  try {
-    const { data: order, error } = await supabaseAdmin
-      .from("orders")
-      .select("*, customers(*), order_items(*)")
-      .eq("id", id)
-      .eq("restaurant_id", restaurantId)
-      .maybeSingle();
-
-    if (error) throw error;
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        error: "Order not found",
-      });
-    }
-
-    return res.json({
-      success: true,
-      data: order,
-    });
-  } catch (error: unknown) {
-    console.error("Error al obtener la orden:", error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Unable to retrieve order",
-    });
-  }
-});
-
-/**
- * @openapi
- * /api/v1/orders/{id}/status:
- *   patch:
- *     summary: Cambiar el estado de una orden
- *     tags:
- *       - Orders
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         example: 2c4e35aa-e892-4522-86c9-e74c15c49ca9
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - status
- *             properties:
- *               status:
- *                 type: string
- *                 example: COMPLETED
- *     responses:
- *       200:
- *         description: Estado de la orden actualizado exitosamente
- *       400:
- *         description: El estado es requerido
- *       500:
- *         description: Error interno del servidor
- */
-
 const ORDER_STATUSES = [
   "PENDING",
   "CONFIRMED",
@@ -454,50 +14,294 @@ const ORDER_STATUSES = [
   "CANCELLED",
 ] as const;
 
-ordersRouter.patch("/:id/status", async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { status } = req.body as { status?: string };
-  const restaurantId = req.restaurantId;
+interface ChangeRequestRow {
+  id: string;
+  order_id: string;
+  requested_items: Array<{ product_id: string; quantity: number }>;
+  status: "PENDING" | "ACCEPTED" | "REJECTED";
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+}
 
-  if (
-    typeof status !== "string" ||
-    !ORDER_STATUSES.includes(status as (typeof ORDER_STATUSES)[number])
-  ) {
-    return res.status(400).json({
-      success: false,
-      error: "Invalid or missing order status",
-      allowed_statuses: ORDER_STATUSES,
+interface OrderItemInput {
+  product_id: string;
+  quantity: number;
+}
+
+function validItems(value: unknown): value is OrderItemInput[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 50 && value.every(
+    (item) =>
+      item &&
+      typeof item.product_id === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.product_id) &&
+      Number.isSafeInteger(item.quantity) &&
+      item.quantity > 0 &&
+      item.quantity <= 99,
+  );
+}
+
+function can(req: Request, permission: "orders.view" | "orders.create" | "orders.update" | "orders.cancel") {
+  return hasPermission(req.userRole, permission);
+}
+
+function isChangeRequestSchemaMissing(error: { code?: string; message?: string }) {
+  return ["42P01", "PGRST200", "PGRST205"].includes(error.code ?? "") ||
+    /public_order_change_requests.*(not found|does not exist)/i.test(error.message ?? "");
+}
+
+ordersRouter.get("/", async (req: Request, res: Response) => {
+  if (!can(req, "orders.view")) return res.status(403).json({ success: false, error: "No tienes permiso para consultar pedidos" });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*), tables(table_number)")
+      .eq("restaurant_id", req.restaurantId)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    const orderIds = (data ?? []).map((order) => order.id);
+    const { data: requests, error: requestsError } = orderIds.length
+      ? await supabaseAdmin
+          .from("public_order_change_requests")
+          .select("id, order_id, requested_items, status, created_at, resolved_at, resolved_by")
+          .eq("restaurant_id", req.restaurantId)
+          .in("order_id", orderIds)
+          .order("created_at", { ascending: false })
+      : { data: [], error: null };
+    if (requestsError && !isChangeRequestSchemaMissing(requestsError)) throw requestsError;
+    const requestsByOrder = new Map<string, ChangeRequestRow[]>();
+    for (const request of (requestsError ? [] : requests ?? []) as ChangeRequestRow[]) {
+      const list = requestsByOrder.get(request.order_id) ?? [];
+      list.push(request);
+      requestsByOrder.set(request.order_id, list);
+    }
+    return res.json({
+      success: true,
+      data: (data ?? []).map((order) => ({
+        ...order,
+        public_order_change_requests: requestsByOrder.get(order.id) ?? [],
+      })),
     });
+  } catch (error) {
+    console.error("Error al listar pedidos:", error);
+    return res.status(500).json({ success: false, error: "No se pudieron cargar los pedidos" });
+  }
+});
+
+ordersRouter.post("/", async (req: Request, res: Response) => {
+  if (!can(req, "orders.create")) return res.status(403).json({ success: false, error: "No tienes permiso para crear pedidos" });
+  const body = req.body as Record<string, unknown>;
+  const name = typeof body.full_name === "string" ? body.full_name.trim() : "";
+  const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+  const origin = typeof body.origin === "string" ? body.origin.trim().toUpperCase() : "";
+  const tableId = typeof body.table_id === "string" ? body.table_id : null;
+  const deliveryAddress = typeof body.delivery_address === "string" ? body.delivery_address.trim() : null;
+  const deliveryInstructions = typeof body.delivery_instructions === "string" ? body.delivery_instructions.trim() : null;
+
+  const phoneDigits = phone.replace(/\D/g, "");
+  if (name.length < 2 || name.length > 100 || phoneDigits.length < 6 || phoneDigits.length > 25 || !["DINE_IN", "TAKEAWAY", "DELIVERY"].includes(origin) || !validItems(body.items)) {
+    return res.status(400).json({ success: false, error: "Los datos del pedido no son válidos" });
+  }
+  if ((origin === "DINE_IN") !== Boolean(tableId)) {
+    return res.status(400).json({ success: false, error: "Selecciona una mesa solamente para pedidos DINE_IN" });
   }
 
   try {
-    const { data: order, error } = await supabaseAdmin
-      .from("orders")
-      .update({ status })
-      .eq("id", id)
-      .eq("restaurant_id", restaurantId)
-      .select("*, customers(*), order_items(*)")
-      .maybeSingle();
-
-    if (error) throw error;
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        error: "Order not found",
-      });
+    const { data: orderId, error } = await supabaseAdmin.rpc("create_admin_order", {
+      p_restaurant_id: req.restaurantId,
+      p_user_id: req.user.id,
+      p_origin: origin,
+      p_table_id: tableId,
+      p_customer_name: name,
+      p_customer_phone: phone,
+      p_items: body.items,
+      p_delivery_address: deliveryAddress,
+      p_delivery_instructions: deliveryInstructions,
+    });
+    if (error) {
+      const message = error.message ?? "";
+      if (message.includes("INVALID_DELIVERY_ADDRESS")) return res.status(400).json({ success: false, error: "La dirección de delivery es obligatoria y debe tener entre 5 y 500 caracteres" });
+      if (message.includes("TABLE_NOT_FOUND")) return res.status(404).json({ success: false, error: "La mesa no pertenece a este restaurante" });
+      if (message.includes("PRODUCT_NOT_FOUND")) return res.status(400).json({ success: false, error: "Uno o más productos no pertenecen a este restaurante" });
+      if (message.includes("PRODUCT_INACTIVE") || message.includes("PRODUCT_OUT_OF_STOCK")) return res.status(409).json({ success: false, error: "Uno o más productos no están disponibles" });
+      throw error;
     }
 
-    return res.json({
-      success: true,
-      data: order,
-    });
-  } catch (error: unknown) {
-    console.error("Error al actualizar la orden:", error);
+    const { data: order, error: readError } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*), tables(table_number)")
+      .eq("id", orderId)
+      .eq("restaurant_id", req.restaurantId)
+      .single();
+    if (readError) throw readError;
+    return res.status(201).json({ success: true, order_id: order.id, total_amount: Number(order.total_amount), data: order });
+  } catch (error) {
+    console.error("Error al crear pedido administrativo:", error);
+    return res.status(500).json({ success: false, error: "No se pudo crear el pedido" });
+  }
+});
 
-    return res.status(500).json({
-      success: false,
-      error: "Unable to update order",
+ordersRouter.get("/:id", async (req: Request, res: Response) => {
+  if (!can(req, "orders.view")) return res.status(403).json({ success: false, error: "No tienes permiso para consultar pedidos" });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*), tables(table_number)")
+      .eq("id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+    const { data: changeRequests, error: requestError } = await supabaseAdmin
+      .from("public_order_change_requests")
+      .select("id, requested_items, status, created_at, resolved_at, resolved_by")
+      .eq("order_id", data.id)
+      .eq("restaurant_id", req.restaurantId)
+      .order("created_at", { ascending: false });
+    if (requestError && !isChangeRequestSchemaMissing(requestError)) throw requestError;
+    return res.json({ success: true, data: { ...data, public_order_change_requests: changeRequests ?? [] } });
+  } catch (error) {
+    console.error("Error al consultar pedido:", error);
+    return res.status(500).json({ success: false, error: "No se pudo consultar el pedido" });
+  }
+});
+
+ordersRouter.patch("/:id/items", async (req: Request, res: Response) => {
+  if (!can(req, "orders.update")) return res.status(403).json({ success: false, error: "No tienes permiso para modificar pedidos" });
+  if (!validItems(req.body?.items)) return res.status(400).json({ success: false, error: "La lista de artículos no es válida" });
+  try {
+    const { error } = await supabaseAdmin.rpc("edit_order_items", {
+      p_restaurant_id: req.restaurantId,
+      p_order_id: req.params.id,
+      p_user_id: req.user.id,
+      p_items: req.body.items,
     });
+    if (error) {
+      if (error.message?.includes("ORDER_NOT_EDITABLE")) return res.status(409).json({ success: false, error: "Solo se pueden editar pedidos pendientes o confirmados" });
+      if (error.message?.includes("ORDER_NOT_FOUND")) return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      if (error.message?.includes("PRODUCT")) return res.status(409).json({ success: false, error: "Uno o más productos ya no están disponibles" });
+      throw error;
+    }
+    const { data, error: readError } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*)")
+      .eq("id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .single();
+    if (readError) throw readError;
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error("Error al modificar artículos del pedido:", error);
+    return res.status(500).json({ success: false, error: "No se pudo modificar el pedido" });
+  }
+});
+
+ordersRouter.patch("/:id/change-requests/:requestId", async (req: Request, res: Response) => {
+  if (!can(req, "orders.update")) return res.status(403).json({ success: false, error: "No tienes permiso para resolver solicitudes" });
+  const { accept } = req.body as { accept?: unknown };
+  if (typeof accept !== "boolean") return res.status(400).json({ success: false, error: "Indica si aceptas la solicitud" });
+  try {
+    const { error } = await supabaseAdmin.rpc("resolve_public_order_change", {
+      p_restaurant_id: req.restaurantId,
+      p_order_id: req.params.id,
+      p_request_id: req.params.requestId,
+      p_user_id: req.user.id,
+      p_accept: accept,
+    });
+    if (error) {
+      if (error.message?.includes("CHANGE_REQUEST_NOT_FOUND")) return res.status(404).json({ success: false, error: "Solicitud no encontrada" });
+      if (error.message?.includes("ORDER_NOT_EDITABLE")) return res.status(409).json({ success: false, error: "El pedido ya comenzó a prepararse; no se pueden aplicar los cambios" });
+      if (error.message?.includes("CHANGE_REQUEST_ALREADY_RESOLVED")) return res.status(409).json({ success: false, error: "La solicitud ya fue resuelta" });
+      if (error.message?.includes("PRODUCT")) return res.status(409).json({ success: false, error: "Uno o más productos solicitados ya no están disponibles" });
+      throw error;
+    }
+    const { data, error: readError } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*), tables(table_number)")
+      .eq("id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .single();
+    if (readError) throw readError;
+    const { data: requests, error: requestsError } = await supabaseAdmin
+      .from("public_order_change_requests")
+      .select("id, requested_items, status, created_at, resolved_at, resolved_by")
+      .eq("order_id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .order("created_at", { ascending: false });
+    if (requestsError) throw requestsError;
+    return res.json({ success: true, data: { ...data, public_order_change_requests: requests ?? [] } });
+  } catch (error) {
+    console.error("Error al resolver solicitud de cambio:", error);
+    return res.status(500).json({ success: false, error: "No se pudo resolver la solicitud" });
+  }
+});
+
+ordersRouter.patch("/:id/status", async (req: Request, res: Response) => {
+  const { status } = req.body as { status?: string };
+    if (
+      status === "CANCELLED"
+        ? !can(req, "orders.cancel")
+        : ["IN_PROGRESS", "READY"].includes(status ?? "")
+          ? !(can(req, "orders.update") || hasPermission(req.userRole, "kds.manage"))
+          : !can(req, "orders.update")
+    ) {
+    return res.status(403).json({ success: false, error: "No tienes permiso para cambiar este estado" });
+  }
+  if (typeof status !== "string" || !ORDER_STATUSES.includes(status as (typeof ORDER_STATUSES)[number])) {
+    return res.status(400).json({ success: false, error: "Estado de pedido no válido" });
+  }
+  try {
+    const { error } = await supabaseAdmin.rpc("update_order_status", {
+      p_restaurant_id: req.restaurantId,
+      p_order_id: req.params.id,
+      p_user_id: req.user.id,
+      p_next_status: status,
+    });
+    if (error) {
+      if (error.message?.includes("ORDER_NOT_FOUND")) return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      if (error.message?.includes("INVALID_STATUS_TRANSITION")) return res.status(409).json({ success: false, error: "La transición solicitada no está permitida" });
+      if (error.message?.includes("NOT_AUTHORIZED")) return res.status(403).json({ success: false, error: "No tienes permiso para cambiar este estado" });
+      throw error;
+    }
+    const { data, error: readError } = await supabaseAdmin
+      .from("orders")
+      .select("*, customers(*), order_items(*), tables(table_number)")
+      .eq("id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .single();
+    if (readError) throw readError;
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error("Error al actualizar estado del pedido:", error);
+    return res.status(500).json({ success: false, error: "No se pudo actualizar el pedido" });
+  }
+});
+
+ordersRouter.get("/:id/logs", async (req: Request, res: Response) => {
+  if (!can(req, "orders.view")) {
+    return res.status(403).json({ success: false, error: "No tienes permiso para consultar el historial de auditoría" });
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("order_change_logs")
+      .select("id, restaurant_id, order_id, table_session_id, user_id, operation, old_data, new_data, created_at")
+      .eq("order_id", req.params.id)
+      .eq("restaurant_id", req.restaurantId)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      if (
+        ["42P01", "PGRST200", "PGRST205"].includes(error.code ?? "") ||
+        /order_change_logs.*(not found|does not exist)/i.test(error.message ?? "")
+      ) {
+        return res.json({ success: true, data: [] });
+      }
+      throw error;
+    }
+
+    return res.json({ success: true, data: data ?? [] });
+  } catch (error) {
+    console.error("Error al consultar auditoría del pedido:", error);
+    return res.status(500).json({ success: false, error: "No se pudo consultar el historial del pedido" });
   }
 });

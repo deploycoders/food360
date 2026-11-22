@@ -40,6 +40,13 @@ describe("Server", () => {
       .expect({ success: false, error: "El slug no es válido" });
   });
 
+  it("reserves the static order route from restaurant slugs", async () => {
+    await supertest(createServer())
+      .get("/api/v1/public/restaurants/order")
+      .expect(400)
+      .expect({ success: false, error: "El slug no es válido" });
+  });
+
   it("rejects malformed table public codes before querying Supabase", async () => {
     await supertest(createServer())
       .get("/api/v1/public/tables/not-a-table-code")

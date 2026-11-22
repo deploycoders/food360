@@ -1,9 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import {
   CalendarClock,
+  CalendarDays,
   Check,
   Clock3,
   MapPin,
@@ -15,7 +17,8 @@ import {
 import type { OrderOrigin } from "@/types";
 
 import {
-  getLocalDateTimeInTimezone,
+  getAvailableScheduleDates,
+  getAvailableScheduleTimes,
   type RestaurantSchedule,
 } from "@/lib/restaurant-schedule";
 
@@ -32,9 +35,12 @@ interface OrderOriginSelectorProps {
   isScheduleLoading: boolean;
   scheduleError: string | null;
   scheduleValidationMessage: string | null;
+  deliveryAddress: string;
+  deliveryInstructions: string;
 
   onChange: (origin: Exclude<OrderOrigin, "UNKNOWN">) => void;
   onScheduledForLocalChange: (value: string | null) => void;
+  onDeliveryDetailsChange: (address: string, instructions: string) => void;
 }
 
 const orderOptions = [
@@ -69,17 +75,24 @@ export default function OrderOriginSelector({
   isScheduleLoading,
   scheduleError,
   scheduleValidationMessage,
+  deliveryAddress,
+  deliveryInstructions,
   onChange,
   onScheduledForLocalChange,
+  onDeliveryDetailsChange,
 }: OrderOriginSelectorProps) {
   const shouldReduceMotion = useReducedMotion();
 
   const isQrDineIn = origin === "DINE_IN" && Boolean(tablePublicCode);
   const isScheduledDineIn = origin === "DINE_IN" && !tablePublicCode;
-
-  const minDateTime = restaurantTimezone
-    ? getLocalDateTimeInTimezone(restaurantTimezone)
-    : null;
+  const [selectedDateDraft, setSelectedDateDraft] = useState("");
+  const selectedDate = scheduledForLocal?.slice(0, 10) || selectedDateDraft;
+  const availableDates = restaurantTimezone
+    ? getAvailableScheduleDates(restaurantTimezone, schedules)
+    : [];
+  const availableTimes = restaurantTimezone && selectedDate
+    ? getAvailableScheduleTimes(selectedDate, restaurantTimezone, schedules)
+    : [];
 
   return (
     <section
@@ -202,42 +215,74 @@ export default function OrderOriginSelector({
                 </div>
               </div>
 
-              <label
-                htmlFor="scheduled-for-local"
-                className="mb-2 mt-4 block text-xs font-medium text-(--color-text-primary)"
-              >
-                Fecha y hora de llegada
-              </label>
+              <div className="mt-4">
+                <p className="mb-2 text-xs font-medium text-(--color-text-primary)">Elige una fecha</p>
+                {availableDates.length ? (
+                  <div className="flex gap-2 overflow-x-auto pb-2" aria-label="Fechas disponibles">
+                    {availableDates.map((date) => {
+                      const selected = date.value === selectedDate;
+                      return (
+                        <motion.button
+                          key={date.value}
+                          type="button"
+                          whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                          aria-pressed={selected}
+                          onClick={() => {
+                            setSelectedDateDraft(date.value);
+                            onScheduledForLocalChange(null);
+                          }}
+                          className={`flex min-w-17 flex-col items-center rounded-lg border px-3 py-2.5 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta) ${selected ? "border-(--color-accent-terracotta) bg-(--color-accent-terracotta)/10 text-(--color-text-primary)" : "border-(--color-border) bg-(--color-bg-surface) text-(--color-text-muted) hover:border-(--color-border-dark)"}`}
+                        >
+                          <span className="text-[10px] font-medium capitalize">{date.isToday ? "Hoy" : date.weekday}</span>
+                          <span className="mt-1 text-xs font-semibold capitalize">{date.label}</span>
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                ) : !isScheduleLoading && !scheduleError ? (
+                  <p className="rounded-lg border border-dashed border-(--color-border) p-3 text-xs text-(--color-text-muted)">El restaurante no tiene horarios futuros configurados en los próximos 14 días.</p>
+                ) : null}
+              </div>
 
-              <input
-                id="scheduled-for-local"
-                type="datetime-local"
-                value={scheduledForLocal ?? ""}
-                min={minDateTime ?? undefined}
-                disabled={
-                  isScheduleLoading ||
-                  Boolean(scheduleError) ||
-                  !restaurantTimezone
-                }
-                onChange={(event) =>
-                  onScheduledForLocalChange(event.target.value || null)
-                }
-                aria-invalid={Boolean(scheduleValidationMessage)}
-                aria-describedby="scheduled-for-help scheduled-for-error"
-                className="h-11 w-full rounded-lg border border-(--color-border) bg-(--color-bg-surface) px-3 text-sm text-(--color-text-primary) outline-none transition-colors focus:border-(--color-accent-terracotta) focus:ring-2 focus:ring-(--color-accent-terracotta)/15 disabled:cursor-not-allowed disabled:opacity-50"
-              />
+              {selectedDate && (
+                <div className="mt-3" aria-describedby="scheduled-for-help scheduled-for-error">
+                  <p className="mb-2 text-xs font-medium text-(--color-text-primary)">Elige una hora</p>
+                  {availableTimes.length ? (
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4" role="group" aria-label="Horarios disponibles">
+                      {availableTimes.map((time) => {
+                        const value = `${selectedDate}T${time}`;
+                        const selected = scheduledForLocal === value;
+                        return (
+                          <motion.button
+                            key={time}
+                            type="button"
+                            whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                            aria-pressed={selected}
+                            onClick={() => onScheduledForLocalChange(value)}
+                            className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta) ${selected ? "border-(--color-accent-terracotta) bg-(--color-accent-terracotta)/10 text-(--color-text-primary)" : "border-(--color-border) bg-(--color-bg-surface) text-(--color-text-muted) hover:border-(--color-border-dark)"}`}
+                          >
+                            <Clock3 size={13} />{time}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-(--color-text-muted)">No quedan horarios futuros para esta fecha.</p>
+                  )}
+                </div>
+              )}
 
               <div
                 id="scheduled-for-help"
                 className="mt-2 flex items-start gap-1.5 text-[10px] leading-relaxed text-(--color-text-muted)"
               >
-                <Clock3 size={12} className="mt-0.5 shrink-0" />
+                  <CalendarDays size={12} className="mt-0.5 shrink-0" />
 
                 <p>
                   {isScheduleLoading
                     ? "Consultando los horarios del restaurante..."
                     : restaurantTimezone
-                      ? `La hora se interpreta según el horario local del restaurante (${restaurantTimezone}).`
+                      ? `Horarios permitidos según la jornada del restaurante (${restaurantTimezone}); no representan una reserva ni garantizan una mesa.`
                       : "No se pudo determinar la zona horaria del restaurante."}
                 </p>
               </div>
@@ -270,6 +315,40 @@ export default function OrderOriginSelector({
                     Horario válido según la jornada del restaurante.
                   </p>
                 )}
+            </div>
+          )}
+
+          {origin === "DELIVERY" && (
+            <div className="mt-4 space-y-3 rounded-lg border border-(--color-border) bg-(--color-bg-base) p-3.5">
+              <div>
+                <label htmlFor="delivery-address" className="mb-2 block text-xs font-medium text-(--color-text-primary)">
+                  Dirección de entrega <span aria-hidden="true">*</span>
+                </label>
+                <textarea
+                  id="delivery-address"
+                  value={deliveryAddress}
+                  maxLength={500}
+                  required
+                  rows={3}
+                  onChange={(event) => onDeliveryDetailsChange(event.target.value, deliveryInstructions)}
+                  placeholder="Calle, edificio o casa, zona y ciudad"
+                  className="w-full resize-y rounded-lg border border-(--color-border) bg-(--color-bg-surface) px-3 py-2.5 text-sm text-(--color-text-primary) outline-none focus:border-(--color-accent-terracotta) focus:ring-2 focus:ring-(--color-accent-terracotta)/15"
+                />
+              </div>
+              <div>
+                <label htmlFor="delivery-instructions" className="mb-2 block text-xs font-medium text-(--color-text-primary)">
+                  Referencia o instrucciones <span className="font-normal text-(--color-text-muted)">(opcional)</span>
+                </label>
+                <textarea
+                  id="delivery-instructions"
+                  value={deliveryInstructions}
+                  maxLength={500}
+                  rows={2}
+                  onChange={(event) => onDeliveryDetailsChange(deliveryAddress, event.target.value)}
+                  placeholder="Punto de referencia, indicaciones para llegar…"
+                  className="w-full resize-y rounded-lg border border-(--color-border) bg-(--color-bg-surface) px-3 py-2.5 text-sm text-(--color-text-primary) outline-none focus:border-(--color-accent-terracotta) focus:ring-2 focus:ring-(--color-accent-terracotta)/15"
+                />
+              </div>
             </div>
           )}
         </>

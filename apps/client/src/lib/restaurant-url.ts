@@ -4,7 +4,7 @@ type HeaderReader = {
 
 export function getRestaurantUrl(
   slug: string,
-  pathname: "" | "/menu",
+  pathname: "" | "/menu" | "/cart" | "/order" | `/order/${string}`,
   isSubdomain: boolean,
   requestHeaders: HeaderReader,
   searchParams?: Record<string, string | undefined | null>,

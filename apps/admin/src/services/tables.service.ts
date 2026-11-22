@@ -1,4 +1,9 @@
-import type { CreateTableInput, Table, UpdateTableInput } from "@food360/types";
+import type {
+  CreateTableInput,
+  Table,
+  TableSessionOrder,
+  UpdateTableInput,
+} from "@food360/types";
 
 import { createClient } from "@/lib/supabase/client";
 
@@ -15,6 +20,44 @@ interface ApiTable {
   restaurant_id: string;
   table_number: number;
   public_code: string;
+  active_session?: {
+    id: string;
+    opened_at: string;
+    orders: Array<{
+      id: string;
+      status: string;
+      origin: string;
+      total_amount: number | string;
+      customers: { full_name: string; phone: string } | Array<{ full_name: string; phone: string }> | null;
+      order_items: Array<{
+        id: string;
+        product_id: string | null;
+        product_name: string;
+        quantity: number;
+        unit_price: number | string;
+      }>;
+    }>;
+  } | null;
+}
+
+function mapSessionOrder(order: NonNullable<ApiTable["active_session"]>["orders"][number]): TableSessionOrder {
+  const customer = Array.isArray(order.customers) ? order.customers[0] : order.customers;
+  const items = (order.order_items ?? []).map((item) => ({
+    id: item.id,
+    productId: item.product_id,
+    productName: item.product_name,
+    quantity: item.quantity,
+    unitPrice: Number(item.unit_price),
+  }));
+  return {
+    id: order.id,
+    status: order.status,
+    origin: order.origin,
+    totalAmount: Number(order.total_amount),
+    customerName: customer?.full_name ?? null,
+    customerPhone: customer?.phone ?? null,
+    items,
+  };
 }
 
 function mapTable(table: ApiTable): Table {
@@ -23,6 +66,17 @@ function mapTable(table: ApiTable): Table {
     restaurantId: table.restaurant_id,
     tableNumber: table.table_number,
     publicCode: table.public_code,
+    activeSession: table.active_session
+      ? {
+          id: table.active_session.id,
+          openedAt: table.active_session.opened_at,
+          orders: table.active_session.orders.map(mapSessionOrder),
+          totalAmount: table.active_session.orders.reduce(
+            (sum, order) => sum + Number(order.total_amount),
+            0,
+          ),
+        }
+      : null,
   };
 }
 
@@ -120,5 +174,19 @@ export async function updateTable(
 export async function deleteTable(tableId: string): Promise<void> {
   await apiRequest<unknown>(`/tables/${tableId}`, {
     method: "DELETE",
+  });
+}
+
+export async function openTableSession(tableId: string): Promise<void> {
+  await apiRequest<unknown>(`/tables/${encodeURIComponent(tableId)}/sessions`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function closeTableSession(tableId: string): Promise<void> {
+  await apiRequest<unknown>(`/tables/${encodeURIComponent(tableId)}/sessions/close`, {
+    method: "POST",
+    body: JSON.stringify({}),
   });
 }

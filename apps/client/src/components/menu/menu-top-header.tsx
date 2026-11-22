@@ -5,14 +5,16 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Search,
-  SlidersHorizontal,
   UserRound,
   ShoppingBag,
+  ReceiptText,
   X,
 } from "lucide-react";
 
 import { useCart } from "@/context/CartContext";
 import { useSession } from "@/context/SessionContext";
+import { useTenant } from "@/context/TenantContext";
+import { getRestaurantPath } from "@/lib/restaurant-navigation";
 import { formatOriginLabel } from "@/lib/formatters";
 
 interface MenuTopHeaderProps {
@@ -32,6 +34,10 @@ export default function MenuTopHeader({
 }: MenuTopHeaderProps) {
   const { totalItems } = useCart();
   const { origin, tableNumber } = useSession();
+  const { slug } = useTenant();
+  const restaurantHref = getRestaurantPath("/", slug);
+  const cartHref = getRestaurantPath("/cart", slug);
+  const ordersHref = getRestaurantPath("/order", slug);
 
   const shouldReduceMotion = useReducedMotion();
   const originLabel = formatOriginLabel(origin, tableNumber);
@@ -50,9 +56,9 @@ export default function MenuTopHeader({
     >
       <div className="mx-auto w-full max-w-7xl">
         {/* 1. Identidad y navegación */}
-        <div className="mb-3 grid grid-cols-[44px_minmax(0,1fr)_44px] items-center">
+        <div className="mb-3 grid grid-cols-[92px_minmax(0,1fr)_92px] items-center">
           <Link
-            href="/"
+            href={restaurantHref}
             aria-label="Volver al restaurante"
             title="Volver al restaurante"
             className="flex size-11 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
@@ -60,7 +66,6 @@ export default function MenuTopHeader({
             <ArrowLeft size={19} strokeWidth={1.8} aria-hidden="true" />
           </Link>
 
-          {/* Centro geométrico real del encabezado */}
           <div className="flex min-w-0 flex-col items-center px-2 text-center">
             <h1 className="max-w-full truncate font-editorial-serif text-lg font-semibold leading-tight tracking-tight text-(--color-text-primary) sm:text-xl">
               {brandName}
@@ -71,27 +76,38 @@ export default function MenuTopHeader({
             </span>
           </div>
 
-          <Link
-            href="/cart"
-            aria-label={
-              totalItems > 0
-                ? `Ver carrito, ${totalItems} productos`
-                : "Ver carrito"
-            }
-            title="Ver carrito"
-            className="relative flex size-11 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) no-underline transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
-          >
-            <ShoppingBag size={18} strokeWidth={1.7} aria-hidden="true" />
+          <div className="flex items-center justify-end gap-1">
+            <Link
+              href={ordersHref}
+              aria-label="Consultar mis pedidos"
+              title="Mis pedidos"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
+            >
+              <ReceiptText size={18} strokeWidth={1.7} aria-hidden="true" />
+            </Link>
 
-            {totalItems > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute -right-1 -top-1 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-(--color-bg-base) bg-(--color-accent-terracotta) px-1 text-[9px] font-bold leading-none text-(--color-text-primary)"
-              >
-                {totalItems > 99 ? "99+" : totalItems}
-              </span>
-            )}
-          </Link>
+            <Link
+              href={cartHref}
+              aria-label={
+                totalItems > 0
+                  ? `Ver carrito, ${totalItems} productos`
+                  : "Ver carrito"
+              }
+              title="Ver carrito"
+              className="relative flex size-11 shrink-0 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) no-underline transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
+            >
+              <ShoppingBag size={18} strokeWidth={1.7} aria-hidden="true" />
+
+              {totalItems > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -right-1 -top-1 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-(--color-bg-base) bg-(--color-accent-terracotta) px-1 text-[9px] font-bold leading-none text-(--color-text-primary)"
+                >
+                  {totalItems > 99 ? "99+" : totalItems}
+                </span>
+              )}
+            </Link>
+          </div>
         </div>
 
         {/* 2. Búsqueda */}

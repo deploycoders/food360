@@ -5,6 +5,8 @@ import type {
   ApiOrderStatus,
   CreateOrderInput,
   CreateOrderResult,
+  OrderChangeLog,
+  UpdateOrderItemsInput,
 } from "@/types/order-api";
 
 export const ordersService = {
@@ -38,5 +40,29 @@ export const ordersService = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  async updateItems(id: string, payload: UpdateOrderItemsInput): Promise<ApiOrder> {
+    const response = await apiFetch<ApiResponse<ApiOrder>>(
+      `/orders/${encodeURIComponent(id)}/items`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+    );
+    return response.data;
+  },
+
+  async resolveChangeRequest(id: string, requestId: string, accept: boolean): Promise<ApiOrder> {
+    const response = await apiFetch<ApiResponse<ApiOrder>>(
+      `/orders/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(requestId)}`,
+      { method: "PATCH", body: JSON.stringify({ accept }) },
+    );
+    return response.data;
+  },
+
+  async getOrderLogs(id: string): Promise<OrderChangeLog[]> {
+    const response = await apiFetch<ApiResponse<OrderChangeLog[]>>(
+      `/orders/${encodeURIComponent(id)}/logs`,
+      { method: "GET" },
+    );
+    return response.data;
   },
 };

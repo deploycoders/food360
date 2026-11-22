@@ -3,14 +3,13 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
-  CircleCheck,
   Clock3,
   LoaderCircle,
   MapPin,
@@ -25,20 +24,21 @@ import {
 import { useCart } from "@/context/CartContext";
 import { useSession } from "@/context/SessionContext";
 import { useTenant } from "@/context/TenantContext";
+import { getRestaurantPath } from "@/lib/restaurant-navigation";
+import { saveOrderReceipt } from "@/lib/order-receipts";
 
 import OrderOriginSelector from "@/components/cart/order-origin-selector";
+import RecentOrders from "@/components/cart/recent-orders";
 import CustomerForm from "@/components/customer/customer-form";
 
 import { submitOrder } from "@/services/order.service";
 import { formatCurrency, formatOriginLabel } from "@/lib/formatters";
 
 import {
-  formatLocalDateTimeForDisplay,
   getScheduledTimeValidationError,
   type RestaurantSchedule,
 } from "@/lib/restaurant-schedule";
 
-import type { OrderPayload } from "@/types";
 
 interface PublicScheduleResponse {
   success?: boolean;
@@ -91,6 +91,7 @@ function normalizeSchedules(value: unknown): RestaurantSchedule[] {
 }
 
 export default function CartPage() {
+  const router = useRouter();
   const {
     items,
     totalPrice,
@@ -106,11 +107,14 @@ export default function CartPage() {
     tablePublicCode,
     tableNumber,
     scheduledForLocal,
+    deliveryAddress,
+    deliveryInstructions,
     customerData,
     isCustomerRegistered,
     setCustomerData,
     setOrderOrigin,
     setScheduledForLocal,
+    setDeliveryDetails,
     isReady: sessionReady,
   } = useSession();
 
@@ -124,14 +128,6 @@ export default function CartPage() {
   const shouldReduceMotion = useReducedMotion();
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const [submittedOrder, setSubmittedOrder] = useState<OrderPayload | null>(
-    null,
-  );
-
-  const [submittedScheduledForLocal, setSubmittedScheduledForLocal] = useState<
-    string | null
-  >(null);
 
   const [showCustomerModal, setShowCustomerModal] = useState(false);
 
@@ -153,33 +149,12 @@ export default function CartPage() {
 
   const hasCustomerData = Boolean(isCustomerRegistered && customerData);
 
-  const isQrDineIn = origin === "DINE_IN" && Boolean(tablePublicCode);
-
   const isScheduledDineIn = origin === "DINE_IN" && !tablePublicCode;
 
   const originLabel =
     formatOriginLabel(origin, tableNumber) ?? "Origen pendiente";
 
-  // --------------------------------------------------
-  // Detectar el tipo de URL de Food360.
-  // Subdominio: restaurant.food360.com/cart -> /menu
-  // Ruta tradicional: food360.com/restaurant/cart -> /restaurant/menu
-  // --------------------------------------------------
-
-  useEffect(() => {
-    if (!slug || slug === "demo") {
-      setMenuHref("/menu");
-      return;
-    }
-
-    const slugPrefix = `/${encodeURIComponent(slug)}`;
-    const currentPath = window.location.pathname;
-
-    const isSlugBasedRoute =
-      currentPath === slugPrefix || currentPath.startsWith(`${slugPrefix}/`);
-
-    setMenuHref(isSlugBasedRoute ? `${slugPrefix}/menu` : "/menu");
-  }, [slug]);
+  useEffect(() => setMenuHref(getRestaurantPath("/menu", slug)), [slug]);
 
   // --------------------------------------------------
   // Consultar los horarios públicos del restaurante.
@@ -399,12 +374,19 @@ export default function CartPage() {
         origin,
         tablePublicCode,
         scheduledValue,
+        origin === "DELIVERY" ? deliveryAddress : null,
+        origin === "DELIVERY" ? deliveryInstructions : null,
       );
+      if (!result.publicOrderCode) {
+        throw new Error("El servidor no devolvió el código público del pedido.");
+      }
 
-      setSubmittedScheduledForLocal(scheduledValue);
-      setSubmittedOrder(result);
-
+      saveOrderReceipt(restaurantPublicId, {
+        order: result,
+        scheduledForLocal: scheduledValue,
+      });
       clearCart();
+      router.push(getRestaurantPath(`/order/${encodeURIComponent(result.publicOrderCode)}`, slug));
     } catch (error) {
       console.error("Error al enviar pedido:", error);
 
@@ -417,189 +399,6 @@ export default function CartPage() {
       setIsSubmitting(false);
     }
   };
-
-  // --------------------------------------------------
-  // 1. Pedido registrado
-  // --------------------------------------------------
-
-  if (submittedOrder) {
-    const submittedLabel =
-      formatOriginLabel(submittedOrder.origin, submittedOrder.tableNumber) ??
-      "Origen pendiente";
-
-    return (
-      <motion.main
-        initial={pageAnimation}
-        animate={{ opacity: 1, y: 0 }}
-        transition={pageTransition}
-        className="flex min-h-screen w-full justify-center bg-(--color-bg-base) px-4 py-8 text-(--color-text-body) sm:px-6 sm:py-12"
-      >
-        <div className="my-auto w-full max-w-xl">
-          <div className="mb-7 text-center">
-            <motion.div
-              initial={shouldReduceMotion ? false : { scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{
-                duration: shouldReduceMotion ? 0 : 0.35,
-                ease: "easeOut",
-              }}
-              className="mx-auto mb-5 flex size-16 items-center justify-center rounded-2xl border border-(--color-border) bg-(--color-bg-surface) text-(--color-forest)"
-            >
-              <CircleCheck size={32} strokeWidth={1.5} />
-            </motion.div>
-
-            <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-(--color-forest)">
-              Pedido registrado
-            </span>
-
-            <h1 className="mt-2 font-editorial-serif text-3xl font-medium tracking-tight text-(--color-text-primary) sm:text-4xl">
-              ¡Todo listo!
-            </h1>
-
-            <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-(--color-text-muted)">
-              Tu pedido fue recibido correctamente. Guarda el código de orden
-              para cualquier consulta con el restaurante.
-            </p>
-          </div>
-
-          <motion.section
-            initial={pageAnimation}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{
-              duration: shouldReduceMotion ? 0 : 0.35,
-              delay: shouldReduceMotion ? 0 : 0.08,
-            }}
-            className="overflow-hidden rounded-xl border border-(--color-border) bg-(--color-bg-surface)"
-            aria-label="Comprobante del pedido"
-          >
-            <div className="flex items-center justify-between border-b border-(--color-border) px-5 py-4">
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-(--color-text-subtle)">
-                  Comprobante
-                </p>
-
-                <h2 className="mt-1 font-editorial-serif text-lg font-medium text-(--color-text-primary)">
-                  Resumen de orden
-                </h2>
-              </div>
-
-              <ReceiptText
-                size={21}
-                strokeWidth={1.5}
-                className="text-(--color-text-muted)"
-              />
-            </div>
-
-            <div className="space-y-4 p-5">
-              <div className="rounded-lg border border-(--color-border) bg-(--color-bg-base) p-3.5">
-                <p className="text-[10px] font-medium uppercase tracking-wider text-(--color-text-muted)">
-                  Código de orden
-                </p>
-
-                <p className="mt-1 break-all font-mono text-sm font-semibold tracking-wide text-(--color-text-primary)">
-                  {submittedOrder.id}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-(--color-text-subtle)">
-                    Comensal
-                  </p>
-
-                  <p className="mt-1 truncate text-sm font-medium text-(--color-text-primary)">
-                    {submittedOrder.customer.nombre}
-                  </p>
-                </div>
-
-                <div className="min-w-0">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-(--color-text-subtle)">
-                    Procedencia
-                  </p>
-
-                  <p className="mt-1 truncate text-sm font-medium text-(--color-text-primary)">
-                    {submittedLabel}
-                  </p>
-                </div>
-
-                {submittedScheduledForLocal && (
-                  <div className="col-span-2 rounded-lg border border-(--color-border) bg-(--color-bg-base) p-3">
-                    <p className="text-[10px] font-medium uppercase tracking-wider text-(--color-text-muted)">
-                      Llegada estimada
-                    </p>
-
-                    <p className="mt-1 text-sm font-semibold text-(--color-text-primary)">
-                      {formatLocalDateTimeForDisplay(
-                        submittedScheduledForLocal,
-                      )}
-                    </p>
-
-                    <p className="mt-1 text-[10px] text-(--color-text-muted)">
-                      Hora local del restaurante
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="border-t border-(--color-border) pt-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-(--color-text-muted)">
-                    Detalle del pedido
-                  </p>
-
-                  <span className="text-[10px] text-(--color-text-subtle)">
-                    {submittedOrder.itemCount} unidades
-                  </span>
-                </div>
-
-                <div className="max-h-48 space-y-3 overflow-y-auto">
-                  {submittedOrder.items.map((item) => (
-                    <div
-                      key={item.menuItemId}
-                      className="flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span className="min-w-0 text-(--color-text-body)">
-                        <span className="font-semibold text-(--color-text-primary)">
-                          {item.quantity}×
-                        </span>{" "}
-                        {item.name}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-(--color-border) pt-4">
-                <span className="text-sm font-semibold text-(--color-text-primary)">
-                  Total del pedido
-                </span>
-
-                <span className="font-editorial-serif text-2xl font-semibold text-(--color-text-primary)">
-                  {formatCurrency(submittedOrder.total)}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 border-t border-(--color-border) bg-(--color-bg-base) px-5 py-3">
-              <Check size={14} className="shrink-0 text-(--color-forest)" />
-
-              <p className="text-[11px] text-(--color-text-muted)">
-                El restaurante ha recibido tu solicitud.
-              </p>
-            </div>
-          </motion.section>
-
-          <Link
-            href={menuHref}
-            className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-(--color-accent-terracotta) px-5 text-sm font-semibold text-white no-underline transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
-          >
-            Volver a la carta
-            <ArrowRight size={16} />
-          </Link>
-        </div>
-      </motion.main>
-    );
-  }
 
   // --------------------------------------------------
   // 2. No hay restaurante activo
@@ -777,6 +576,8 @@ export default function CartPage() {
             </div>
           </header>
 
+          <RecentOrders />
+
           {/* Contenido: vertical en móviles y tablets.
               Dos columnas únicamente en pantallas 2XL. */}
           <div className="grid items-start gap-6">
@@ -924,8 +725,11 @@ export default function CartPage() {
                 isScheduleLoading={isScheduleLoading}
                 scheduleError={scheduleError}
                 scheduleValidationMessage={scheduledValidationMessage}
+                deliveryAddress={deliveryAddress}
+                deliveryInstructions={deliveryInstructions}
                 onChange={setOrderOrigin}
                 onScheduledForLocalChange={setScheduledForLocal}
+                onDeliveryDetailsChange={setDeliveryDetails}
               />
 
               {/* Datos del comensal */}
@@ -1058,6 +862,7 @@ export default function CartPage() {
                     isSubmitting ||
                     !isReady ||
                     origin === "UNKNOWN" ||
+                    (origin === "DELIVERY" && !deliveryAddress.trim()) ||
                     (isScheduledDineIn && !isScheduledOrderValid)
                   }
                   aria-busy={isSubmitting}

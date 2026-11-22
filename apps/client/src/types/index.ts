@@ -54,6 +54,9 @@ export interface OrderOriginState {
 
 export interface OrderPayload {
   id: string;
+  /** Public display identifier; null only for legacy local receipts. */
+  publicOrderCode: string | null;
+  trackingToken: string;
   items: {
     menuItemId: string;
     name: string;
@@ -65,10 +68,12 @@ export interface OrderPayload {
   origin: OrderOrigin;
   tablePublicCode: string | null;
   tableNumber: number | null;
+  deliveryAddress: string | null;
+  deliveryInstructions: string | null;
   total: number;
   itemCount: number;
   createdAt: string;
-  status: "pending";
+  status: "PENDING" | "CONFIRMED" | "IN_PROGRESS" | "READY" | "SERVED" | "COMPLETED" | "CANCELLED";
 }
 
 export interface RestaurantInfo {

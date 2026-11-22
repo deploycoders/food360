@@ -219,6 +219,7 @@ export function RestaurantPage({
             className="relative mb-5 flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border border-(--color-border) bg-(--color-bg-surface) shadow-[0_12px_35px_-18px_rgba(23,23,23,0.22)] ring-4 ring-(--color-bg-base) dark:shadow-[0_12px_35px_-18px_rgba(0,0,0,0.65)]"
           >
             {restaurant.logoUrl ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
               <img
                 src={restaurant.logoUrl}
                 alt={`Logo de ${name}`}

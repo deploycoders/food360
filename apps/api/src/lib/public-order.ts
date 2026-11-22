@@ -21,6 +21,10 @@ export interface NormalizedOrderInput {
   origin: PublicOrderOrigin;
   tablePublicCode: string | null;
   scheduledForLocal: string | null;
+  deliveryAddress: string | null;
+  deliveryInstructions: string | null;
+  idempotencyKey: string;
+  trackingToken: string;
   items: NormalizedOrderItem[];
   cedula?: string;
 }
@@ -125,7 +129,8 @@ export function validateAndNormalizeOrderInput(
 
   const phone = rawPhone.trim();
 
-  if (phone.length < 7 || phone.length > 20) {
+  const phoneDigits = phone.replace(/\D/g, "");
+  if (phoneDigits.length < 7 || phoneDigits.length > 20) {
     return {
       isValid: false,
       error: "El número de teléfono debe tener entre 7 y 20 caracteres",
@@ -183,6 +188,37 @@ export function validateAndNormalizeOrderInput(
       error:
         "La programación de fecha y hora solo está habilitada para pedidos DINE_IN",
     };
+  }
+
+  const rawDeliveryAddress = body.delivery_address ?? body.deliveryAddress;
+  const rawDeliveryInstructions =
+    body.delivery_instructions ?? body.deliveryInstructions;
+  const deliveryAddress =
+    typeof rawDeliveryAddress === "string" ? rawDeliveryAddress.trim() : "";
+  const deliveryInstructions =
+    typeof rawDeliveryInstructions === "string"
+      ? rawDeliveryInstructions.trim()
+      : "";
+
+  if (normalizedOrigin === "DELIVERY" && (deliveryAddress.length < 5 || deliveryAddress.length > 500)) {
+    return { isValid: false, error: "La dirección de entrega debe tener entre 5 y 500 caracteres" };
+  }
+
+  if (deliveryInstructions.length > 500) {
+    return { isValid: false, error: "Las instrucciones de entrega no pueden exceder 500 caracteres" };
+  }
+
+  if (normalizedOrigin !== "DELIVERY" && (deliveryAddress || deliveryInstructions)) {
+    return { isValid: false, error: "Los datos de entrega solo aplican a pedidos DELIVERY" };
+  }
+
+  const rawIdempotencyKey = body.idempotency_key ?? body.idempotencyKey;
+  const rawTrackingToken = body.tracking_token ?? body.trackingToken;
+  if (typeof rawIdempotencyKey !== "string" || !UUID_PATTERN.test(rawIdempotencyKey.trim())) {
+    return { isValid: false, error: "La clave de envío no es válida" };
+  }
+  if (typeof rawTrackingToken !== "string" || !/^[A-Za-z0-9_-]{40,64}$/.test(rawTrackingToken)) {
+    return { isValid: false, error: "El token de seguimiento no es válido" };
   }
 
   // 6. Table Public Code
@@ -300,6 +336,10 @@ export function validateAndNormalizeOrderInput(
       origin: normalizedOrigin,
       tablePublicCode,
       scheduledForLocal,
+      deliveryAddress: normalizedOrigin === "DELIVERY" ? deliveryAddress : null,
+      deliveryInstructions: normalizedOrigin === "DELIVERY" && deliveryInstructions ? deliveryInstructions : null,
+      idempotencyKey: rawIdempotencyKey.trim(),
+      trackingToken: rawTrackingToken,
       items,
       cedula,
     },
@@ -314,6 +354,7 @@ export interface CreatePublicOrderRpcResult {
   total_amount: number;
   item_count: number;
   scheduled_for: string | null;
+  was_replayed?: boolean;
 }
 
 export interface ExecuteOrderResult {
@@ -322,6 +363,8 @@ export interface ExecuteOrderResult {
     success: boolean;
     data?: {
       order_id: string;
+      public_order_code: string;
+      items: { product_id: string; name: string; quantity: number; unit_price: number; subtotal: number }[];
       origin: PublicOrderOrigin;
       table_number: number | null;
       status: string;
@@ -342,9 +385,18 @@ export const publicOrderDb = {
     p_customer_phone: string;
     p_items: NormalizedOrderItem[];
     p_scheduled_for_local: string | null;
+    p_delivery_address: string | null;
+    p_delivery_instructions: string | null;
+    p_idempotency_key: string;
+    p_tracking_token: string;
   }) => {
-    return supabaseAdmin.rpc("create_public_order", params);
+    return supabaseAdmin.rpc("create_public_order_with_details", params);
   },
+  getPublicOrderCode: async (orderId: string) => supabaseAdmin
+    .from("orders")
+    .select("public_order_code, order_items(product_id, product_name, quantity, unit_price)")
+    .eq("id", orderId)
+    .single(),
 };
 
 export async function executeCreatePublicOrder(
@@ -358,6 +410,10 @@ export async function executeCreatePublicOrder(
     p_customer_phone: input.phone,
     p_items: input.items,
     p_scheduled_for_local: input.scheduledForLocal,
+    p_delivery_address: input.deliveryAddress,
+    p_delivery_instructions: input.deliveryInstructions,
+    p_idempotency_key: input.idempotencyKey,
+    p_tracking_token: input.trackingToken,
   });
 
   if (error) {
@@ -468,6 +524,13 @@ export async function executeCreatePublicOrder(
       };
     }
 
+    if (msg.includes("IDEMPOTENCY_KEY_REUSED")) {
+      return {
+        status: 409,
+        body: { success: false, error: "La solicitud ya se envió con otros datos. Vuelve a confirmar el pedido." },
+      };
+    }
+
     if (msg.includes("RESTAURANT_CLOSED_AT_REQUESTED_TIME")) {
       return {
         status: 409,
@@ -481,6 +544,10 @@ export async function executeCreatePublicOrder(
 
     if (
       msg.includes("INVALID_ORIGIN") ||
+      msg.includes("INVALID_PUBLIC_ORDER_CREDENTIALS") ||
+      msg.includes("INVALID_DELIVERY_ADDRESS") ||
+      msg.includes("INVALID_DELIVERY_INSTRUCTIONS") ||
+      msg.includes("DELIVERY_DETAILS_ONLY_FOR_DELIVERY") ||
       msg.includes("TABLE_REQUIRED_FOR_DINE_IN") ||
       msg.includes("SCHEDULE_REQUIRED_FOR_DINE_IN") ||
       msg.includes("SCHEDULED_TIME_ONLY_FOR_DINE_IN") ||
@@ -510,6 +577,11 @@ export async function executeCreatePublicOrder(
   }
 
   const result = data as CreatePublicOrderRpcResult;
+  const { data: orderCode, error: orderCodeError } = await publicOrderDb.getPublicOrderCode(result.order_id);
+  if (orderCodeError || typeof orderCode?.public_order_code !== "string" || !/^F360-\d{6,}$/.test(orderCode.public_order_code) || !Array.isArray(orderCode.order_items) || orderCode.order_items.length === 0) {
+    console.error("No se pudo leer el código público asignado al pedido:", orderCodeError?.message);
+    return { status: 503, body: { success: false, error: "El pedido se creó, pero el comprobante no está disponible temporalmente. Vuelve a intentarlo." } };
+  }
 
   return {
     status: 201,
@@ -517,6 +589,14 @@ export async function executeCreatePublicOrder(
       success: true,
       data: {
         order_id: result.order_id,
+        public_order_code: orderCode.public_order_code,
+        items: orderCode.order_items.map((item) => ({
+          product_id: item.product_id,
+          name: item.product_name,
+          quantity: Number(item.quantity),
+          unit_price: Number(item.unit_price),
+          subtotal: Number(item.quantity) * Number(item.unit_price),
+        })),
         origin: result.origin,
         table_number: result.table_number,
         status: result.status,

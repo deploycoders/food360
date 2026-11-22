@@ -10,13 +10,109 @@ interface ApiOrderResponse {
   error?: string;
   data?: {
     order_id?: unknown;
+    public_order_code?: unknown;
+    items?: unknown;
     origin?: unknown;
     table_number?: unknown;
     status?: unknown;
     total_amount?: unknown;
     item_count?: unknown;
     scheduled_for?: unknown;
+    tracking_token?: unknown;
+    was_replayed?: unknown;
   };
+}
+
+interface SubmissionCredentials {
+  fingerprint: string;
+  idempotencyKey: string;
+  trackingToken: string;
+}
+
+const inMemoryAttempts = new Map<string, SubmissionCredentials>();
+
+function isSubmissionCredentials(value: unknown): value is SubmissionCredentials {
+  return isRecord(value) &&
+    typeof value.fingerprint === "string" &&
+    typeof value.idempotencyKey === "string" &&
+    typeof value.trackingToken === "string";
+}
+
+function getSubmissionCredentials(
+  restaurantPublicId: string,
+  body: object,
+): SubmissionCredentials {
+  const fingerprint = JSON.stringify(body);
+  const storageKey = `food360.order-attempt.${restaurantPublicId}`;
+  const memoryAttempt = inMemoryAttempts.get(storageKey);
+  let storedAttempt: SubmissionCredentials | null = memoryAttempt ?? null;
+
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(storageKey);
+  } catch {
+    // Keep using the in-memory copy when sessionStorage is unavailable.
+  }
+  if (raw) {
+    let stored: unknown;
+    try {
+      stored = JSON.parse(raw);
+    } catch {
+      throw new Error("No se pudo recuperar el intento anterior; no se enviará otro pedido para evitar duplicados.");
+    }
+    if (!isSubmissionCredentials(stored)) {
+      throw new Error("El intento anterior no se puede verificar; no se enviará otro pedido para evitar duplicados.");
+    }
+    storedAttempt ??= stored;
+  }
+
+  if (storedAttempt) {
+    if (storedAttempt.fingerprint !== fingerprint) {
+      throw new Error(
+        "Hay un pedido anterior cuyo resultado aún no se pudo confirmar. Restaura sus mismos datos y vuelve a intentarlo antes de enviar otro pedido.",
+      );
+    }
+    inMemoryAttempts.set(storageKey, storedAttempt);
+    return storedAttempt;
+  }
+
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const trackingToken = btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+  const credentials = {
+    fingerprint,
+    idempotencyKey: crypto.randomUUID(),
+    trackingToken,
+  };
+
+  inMemoryAttempts.set(storageKey, credentials);
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(credentials));
+  } catch {
+    // The map keeps this attempt stable for retries in the current page session.
+  }
+  return credentials;
+}
+
+function clearSubmissionCredentials(
+  restaurantPublicId: string,
+  credentials: SubmissionCredentials,
+): void {
+  const storageKey = `food360.order-attempt.${restaurantPublicId}`;
+  if (inMemoryAttempts.get(storageKey)?.idempotencyKey === credentials.idempotencyKey) {
+    inMemoryAttempts.delete(storageKey);
+  }
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (raw && isSubmissionCredentials(JSON.parse(raw)) &&
+      (JSON.parse(raw) as SubmissionCredentials).idempotencyKey === credentials.idempotencyKey) {
+      sessionStorage.removeItem(storageKey);
+    }
+  } catch {
+    // Storage may be unavailable; the in-memory copy was cleared above.
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,6 +148,8 @@ export async function submitOrder(
   origin: OrderOrigin,
   tablePublicCode: string | null,
   scheduledForLocal: string | null = null,
+  deliveryAddress: string | null = null,
+  deliveryInstructions: string | null = null,
 ): Promise<OrderPayload> {
   if (!restaurantPublicId.trim()) {
     throw new Error("No se pudo identificar el restaurante.");
@@ -79,6 +177,10 @@ export async function submitOrder(
     );
   }
 
+  if (origin === "DELIVERY" && !deliveryAddress?.trim()) {
+    throw new Error("Ingresa la dirección donde recibirás el pedido.");
+  }
+
   if (scheduledForLocal !== null && !isValidLocalDateTime(scheduledForLocal)) {
     throw new Error(
       "La fecha y hora seleccionadas no tienen un formato válido.",
@@ -102,7 +204,7 @@ export async function submitOrder(
 
   // Solo enviamos identificadores y cantidades.
   // Los precios definitivos los calcula PostgreSQL.
-  const requestBody = {
+  const requestData = {
     restaurant_public_id: restaurantPublicId,
     full_name: customer.nombre.trim(),
     phone: customer.telefono.trim(),
@@ -110,10 +212,19 @@ export async function submitOrder(
     table_public_code:
       origin === "DINE_IN" && tablePublicCode ? tablePublicCode : null,
     scheduled_for_local: scheduledForLocal,
+    delivery_address: origin === "DELIVERY" ? deliveryAddress?.trim() : null,
+    delivery_instructions:
+      origin === "DELIVERY" ? deliveryInstructions?.trim() || null : null,
     items: items.map((item) => ({
       product_id: item.menuItem.id,
       quantity: item.quantity,
     })),
+  };
+  const credentials = getSubmissionCredentials(restaurantPublicId, requestData);
+  const requestBody = {
+    ...requestData,
+    idempotency_key: credentials.idempotencyKey,
+    tracking_token: credentials.trackingToken,
   };
 
   let response: Response;
@@ -147,6 +258,9 @@ export async function submitOrder(
     : null;
 
   if (!response.ok || envelope?.success !== true) {
+    if (response.status >= 400 && response.status < 500) {
+      clearSubmissionCredentials(restaurantPublicId, credentials);
+    }
     throw new Error(
       envelope?.error ??
         `No se pudo registrar el pedido (HTTP ${response.status}).`,
@@ -162,36 +276,69 @@ export async function submitOrder(
   }
 
   const orderId = data.order_id;
+  const publicOrderCode = data.public_order_code;
   const serverTotal = Number(data.total_amount);
   const serverItemCount = Number(data.item_count);
+  const confirmedItems = Array.isArray(data.items)
+    ? data.items.flatMap((item): OrderPayload["items"] => {
+        if (!isRecord(item)) return [];
+        const productId = item.product_id;
+        const name = item.name;
+        const quantity = Number(item.quantity);
+        const unitPrice = Number(item.unit_price);
+        const subtotal = Number(item.subtotal);
+        if (
+          typeof productId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(productId) ||
+          typeof name !== "string" || !name.trim() || !Number.isSafeInteger(quantity) || quantity < 1 ||
+          !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(subtotal) || subtotal < 0
+        ) return [];
+        return [{ menuItemId: productId, name, quantity, unitPrice, subtotal }];
+      })
+    : [];
 
   const confirmedTableNumber =
     typeof data.table_number === "number" ? data.table_number : null;
+  const validStatuses = [
+    "PENDING",
+    "CONFIRMED",
+    "IN_PROGRESS",
+    "READY",
+    "SERVED",
+    "COMPLETED",
+    "CANCELLED",
+  ] as const;
+  const confirmedStatus =
+    typeof data.status === "string" &&
+    validStatuses.includes(data.status as (typeof validStatuses)[number])
+      ? (data.status as OrderPayload["status"])
+      : "PENDING";
 
   if (
     typeof orderId !== "string" ||
     !orderId ||
+    typeof publicOrderCode !== "string" ||
+    !/^F360-\d{6,}$/.test(publicOrderCode) ||
     !Number.isFinite(serverTotal) ||
     serverTotal < 0 ||
     !Number.isInteger(serverItemCount) ||
-    serverItemCount < 1
+    serverItemCount < 1 ||
+    confirmedItems.length === 0 ||
+    confirmedItems.reduce((sum, item) => sum + item.quantity, 0) !== serverItemCount
   ) {
     throw new Error(
       "El servidor devolvió una confirmación incompleta del pedido.",
     );
   }
 
+  clearSubmissionCredentials(restaurantPublicId, credentials);
+
   // Conservamos una representación local de los artículos para el recibo.
   // Sus precios no se utilizan para calcular el total confirmado.
   return {
     id: orderId,
-    items: items.map((item) => ({
-      menuItemId: item.menuItem.id,
-      name: item.menuItem.name,
-      quantity: item.quantity,
-      unitPrice: item.menuItem.price,
-      subtotal: item.menuItem.price * item.quantity,
-    })),
+    publicOrderCode,
+    trackingToken: credentials.trackingToken,
+    items: confirmedItems,
     customer: {
       nombre: customer.nombre.trim(),
       cedula: customer.cedula.trim(),
@@ -200,9 +347,13 @@ export async function submitOrder(
     origin,
     tablePublicCode: origin === "DINE_IN" ? tablePublicCode : null,
     tableNumber: origin === "DINE_IN" ? confirmedTableNumber : null,
+    deliveryAddress:
+      origin === "DELIVERY" ? deliveryAddress?.trim() ?? null : null,
+    deliveryInstructions:
+      origin === "DELIVERY" ? deliveryInstructions?.trim() || null : null,
     total: serverTotal,
     itemCount: serverItemCount,
     createdAt: new Date().toISOString(),
-    status: "pending",
+    status: confirmedStatus,
   };
 }

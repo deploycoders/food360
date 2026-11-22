@@ -31,7 +31,8 @@ function getOriginType(origin: string | null | undefined): OrderType {
 
 function getDestination(order: ApiOrder, type: OrderType): string {
   if (order.table_id) {
-    return `Mesa · ${order.table_id.slice(0, 8)}`;
+    const table = Array.isArray(order.tables) ? order.tables[0] : order.tables;
+    return table ? `Mesa · ${table.table_number}` : "Consumo en local";
   }
 
   switch (type) {
@@ -68,12 +69,24 @@ export function mapApiOrder(apiOrder: ApiOrder): Order {
     code: `#${apiOrder.id.slice(0, 8).toUpperCase()}`,
     createdAt: apiOrder.created_at,
     type,
-    tableOrDestination: getDestination(apiOrder, type),
-    customerName: customer?.full_name || "Cliente sin nombre",
-    customerPhone: customer?.phone || undefined,
+    tableOrDestination: apiOrder.origin === "DELIVERY" && apiOrder.delivery_address
+      ? apiOrder.delivery_address
+      : getDestination(apiOrder, type),
+    deliveryInstructions: apiOrder.delivery_instructions ?? null,
+    customerName: apiOrder.customer_name_snapshot?.trim() || customer?.full_name?.trim() || "Cliente sin nombre",
+    customerPhone: apiOrder.customer_phone_snapshot?.trim() || customer?.phone?.trim() || undefined,
     items: (apiOrder.order_items ?? []).map(mapItem),
     total: toNumber(apiOrder.total_amount),
     status: STATUS_MAP[apiOrder.status ?? "PENDING"],
+    changeRequests: (apiOrder.public_order_change_requests ?? []).map((request) => ({
+      id: request.id,
+      status: request.status,
+      createdAt: request.created_at,
+      items: request.requested_items.map((item) => ({
+        productId: item.product_id,
+        quantity: item.quantity,
+      })),
+    })),
   };
 }
 

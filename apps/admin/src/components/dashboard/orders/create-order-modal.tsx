@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Image from "next/image";
 import {
   Check,
   Minus,
@@ -23,6 +24,7 @@ type OrderOrigin = "DINE_IN" | "TAKEAWAY" | "DELIVERY";
 interface CreateOrderModalProps {
   open: boolean;
   products: Product[];
+  initialTableId?: string | null;
   onClose: () => void;
   onCreated: () => void | Promise<void>;
 }
@@ -32,74 +34,34 @@ interface CartItem {
   quantity: number;
 }
 
-interface OrderOccupancyData {
-  table_id?: string | null;
-  tableId?: string | null;
-  status?: string | null;
-}
-
 const ORIGINS: { value: OrderOrigin; label: string }[] = [
   { value: "DINE_IN", label: "En mesa" },
   { value: "TAKEAWAY", label: "Para llevar" },
   { value: "DELIVERY", label: "Domicilio" },
 ];
 
-const ACTIVE_ORDER_STATUSES = new Set([
-  "PENDING",
-  "CONFIRMED",
-  "IN_KITCHEN",
-  "IN_PROGRESS",
-  "READY",
-  "SERVED",
-]);
-
 const currencyFormatter = new Intl.NumberFormat("es", {
   style: "currency",
   currency: "EUR",
 });
 
-function getOrderOccupancyData(order: unknown) {
-  if (!order || typeof order !== "object") {
-    return null;
-  }
-
-  const value = order as OrderOccupancyData;
-
-  const hasTableId = "table_id" in order || "tableId" in order;
-
-  const hasStatus = "status" in order;
-
-  // No declaramos las mesas libres si no podemos comprobar
-  // el identificador de mesa y el estado de cada pedido.
-  if (!hasTableId || !hasStatus) {
-    return null;
-  }
-
-  return {
-    tableId: value.table_id ?? value.tableId ?? null,
-    status: value.status?.trim().toUpperCase() ?? "",
-  };
-}
-
 export function CreateOrderModal({
   open,
   products,
+  initialTableId = null,
   onClose,
   onCreated,
 }: CreateOrderModalProps) {
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryInstructions, setDeliveryInstructions] = useState("");
   const [origin, setOrigin] = useState<OrderOrigin>("DINE_IN");
   const [selectedTableId, setSelectedTableId] = useState("");
 
   const [tables, setTables] = useState<Table[]>([]);
   const [tablesLoading, setTablesLoading] = useState(false);
   const [tablesError, setTablesError] = useState<string | null>(null);
-
-  const [occupiedTableIds, setOccupiedTableIds] = useState<Set<string>>(
-    new Set(),
-  );
-  const [availabilityVerified, setAvailabilityVerified] = useState(false);
 
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -112,19 +74,18 @@ export function CreateOrderModal({
     setFullName("");
     setPhone("");
     setOrigin("DINE_IN");
-    setSelectedTableId("");
+    setSelectedTableId(initialTableId ?? "");
+    setDeliveryAddress("");
+    setDeliveryInstructions("");
 
     setSearch("");
     setCart([]);
     setSubmitting(false);
 
     setTablesError(null);
-    setAvailabilityVerified(false);
-    setOccupiedTableIds(new Set());
-  }, [open]);
+  }, [open, initialTableId]);
 
-  // Cargar las mesas y consultar los pedidos para conocer
-  // cuáles tienen una orden activa asociada.
+  // La ocupación proviene exclusivamente de la sesión OPEN de cada mesa.
   useEffect(() => {
     if (!open) return;
 
@@ -155,47 +116,7 @@ export function CreateOrderModal({
       }
     }
 
-    async function loadOccupancy() {
-      try {
-        const orders = await ordersService.getOrders();
-
-        if (cancelled) return;
-
-        const normalizedOrders = orders.map(getOrderOccupancyData);
-
-        // Si una orden no incluye estos campos, no afirmamos
-        // que conocemos la disponibilidad de todas las mesas.
-        if (normalizedOrders.some((order) => order === null)) {
-          setAvailabilityVerified(false);
-          setOccupiedTableIds(new Set());
-          return;
-        }
-
-        const occupiedIds = new Set<string>();
-
-        for (const order of normalizedOrders) {
-          if (order?.tableId && ACTIVE_ORDER_STATUSES.has(order.status)) {
-            occupiedIds.add(order.tableId);
-          }
-        }
-
-        setOccupiedTableIds(occupiedIds);
-        setAvailabilityVerified(true);
-      } catch (error) {
-        if (cancelled) return;
-
-        console.error(
-          "[Orders] No se pudo verificar la ocupación de las mesas:",
-          error,
-        );
-
-        setAvailabilityVerified(false);
-        setOccupiedTableIds(new Set());
-      }
-    }
-
     void loadTables();
-    void loadOccupancy();
 
     return () => {
       cancelled = true;
@@ -275,6 +196,11 @@ export function CreateOrderModal({
       return;
     }
 
+    if (origin === "DELIVERY" && deliveryAddress.trim().length < 5) {
+      toast.error("Introduce una dirección de entrega válida.");
+      return;
+    }
+
     let tableId: string | null = null;
 
     if (origin === "DINE_IN") {
@@ -313,6 +239,8 @@ export function CreateOrderModal({
         phone: normalizedPhone,
         origin,
         table_id: tableId,
+        delivery_address: origin === "DELIVERY" ? deliveryAddress.trim() : null,
+        delivery_instructions: origin === "DELIVERY" ? deliveryInstructions.trim() || null : null,
         items: cart.map(({ product, quantity }) => ({
           product_id: product.id,
           quantity,
@@ -500,13 +428,10 @@ export function CreateOrderModal({
                       </option>
 
                       {tables.map((table) => {
-                        const occupied = occupiedTableIds.has(table.id);
-
-                        const availabilityLabel = availabilityVerified
-                          ? occupied
-                            ? "Ocupada"
-                            : "Disponible"
-                          : "Estado sin verificar";
+                        const occupied = Boolean(table.activeSession);
+                        const availabilityLabel = occupied
+                          ? `Ocupada · ${table.activeSession?.orders.length ?? 0} comandas`
+                          : "Libre";
 
                         return (
                           <option key={table.id} value={table.id}>
@@ -520,22 +445,22 @@ export function CreateOrderModal({
                       <p className="text-xs text-destructive">{tablesError}</p>
                     )}
 
-                    {!tablesError &&
-                      !tablesLoading &&
-                      !availabilityVerified && (
-                        <p className="text-xs text-muted-foreground">
-                          No se pudo verificar la ocupación. Puedes registrar el
-                          pedido, pero el estado de las mesas puede no estar
-                          actualizado.
-                        </p>
-                      )}
+                    <p className="text-xs text-muted-foreground">
+                      Al elegir una mesa ocupada, la nueva comanda se añadirá a su sesión abierta.
+                    </p>
+                  </div>
+                )}
 
-                    {availabilityVerified && (
-                      <p className="text-xs text-muted-foreground">
-                        Puedes registrar pedidos independientes en una mesa que
-                        ya tenga otros pedidos activos.
-                      </p>
-                    )}
+                {origin === "DELIVERY" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block space-y-1.5 sm:col-span-2">
+                      <span className="text-xs font-medium text-muted-foreground">Dirección de entrega</span>
+                      <textarea required minLength={5} maxLength={500} rows={2} value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} className="w-full rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+                    </label>
+                    <label className="block space-y-1.5 sm:col-span-2">
+                      <span className="text-xs font-medium text-muted-foreground">Referencia o instrucciones (opcional)</span>
+                      <textarea maxLength={500} rows={2} value={deliveryInstructions} onChange={(event) => setDeliveryInstructions(event.target.value)} className="w-full rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+                    </label>
                   </div>
                 )}
               </section>
@@ -590,12 +515,15 @@ export function CreateOrderModal({
                           onClick={() => addProduct(product)}
                           className="group flex min-w-0 items-center gap-3 rounded-xl border border-border bg-card p-3 text-left transition-all hover:border-primary/40 hover:bg-muted/40 active:scale-[0.99]"
                         >
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
+                          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
                             {product.imageUrl ? (
-                              <img
+                              <Image
                                 src={product.imageUrl}
                                 alt=""
-                                className="h-full w-full object-cover"
+                                fill
+                                sizes="44px"
+                                unoptimized
+                                className="object-cover"
                               />
                             ) : (
                               <ShoppingBag className="h-5 w-5 text-muted-foreground/60" />

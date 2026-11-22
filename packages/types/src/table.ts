@@ -5,6 +5,32 @@ export interface Table {
   restaurantId: UUID;
   tableNumber: number;
   publicCode: string;
+  activeSession?: TableSession | null;
+}
+
+export interface TableSessionOrderItem {
+  id: string;
+  productId: string | null;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export interface TableSessionOrder {
+  id: string;
+  status: string;
+  origin: string;
+  totalAmount: number;
+  customerName: string | null;
+  customerPhone: string | null;
+  items: TableSessionOrderItem[];
+}
+
+export interface TableSession {
+  id: string;
+  openedAt: string;
+  orders: TableSessionOrder[];
+  totalAmount: number;
 }
 
 export type TableAvailability = "available" | "occupied";

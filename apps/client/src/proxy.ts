@@ -18,8 +18,6 @@ function shouldSkipPath(pathname: string) {
     pathname.startsWith("/_next/") ||
     pathname === "/r" ||
     pathname.startsWith("/r/") ||
-    pathname === "/cart" ||
-    pathname.startsWith("/cart/") ||
     pathname.startsWith("/.well-known/")
   ) {
     return true;

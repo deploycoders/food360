@@ -25,6 +25,8 @@ interface StoredSession {
   tablePublicCode: string | null;
   tableNumber: number | null;
   scheduledForLocal: string | null;
+  deliveryAddress: string;
+  deliveryInstructions: string;
 }
 
 interface SessionContextType {
@@ -32,6 +34,8 @@ interface SessionContextType {
   tablePublicCode: string | null;
   tableNumber: number | null;
   scheduledForLocal: string | null;
+  deliveryAddress: string;
+  deliveryInstructions: string;
   customerData: CustomerData | null;
   isCustomerRegistered: boolean;
   isHydrated: boolean;
@@ -43,6 +47,7 @@ interface SessionContextType {
   setOrderOrigin: (origin: Exclude<OrderOrigin, "UNKNOWN">) => void;
 
   setScheduledForLocal: (value: string | null) => void;
+  setDeliveryDetails: (address: string, instructions: string) => void;
 
   /** Demo hub only: apply a legacy ?id= origin without a public table code. */
   setDemoOrigin: (state: {
@@ -77,7 +82,11 @@ function isStoredSession(value: unknown): value is StoredSession {
     (session.tableNumber === null || typeof session.tableNumber === "number") &&
     (session.scheduledForLocal === undefined ||
       session.scheduledForLocal === null ||
-      typeof session.scheduledForLocal === "string")
+      typeof session.scheduledForLocal === "string") &&
+    (session.deliveryAddress === undefined ||
+      typeof session.deliveryAddress === "string") &&
+    (session.deliveryInstructions === undefined ||
+      typeof session.deliveryInstructions === "string")
   );
 }
 
@@ -97,6 +106,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [scheduledForLocal, setScheduledForLocalState] = useState<
     string | null
   >(null);
+  const [deliveryAddress, setDeliveryAddressState] = useState("");
+  const [deliveryInstructions, setDeliveryInstructionsState] = useState("");
 
   const [isHydrated, setIsHydrated] = useState(false);
   const [loadedScope, setLoadedScope] = useState<string | null>(null);
@@ -110,6 +121,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setTablePublicCode(null);
         setTableNumber(null);
         setScheduledForLocalState(null);
+        setDeliveryAddressState("");
+        setDeliveryInstructionsState("");
         setLoadedScope(null);
         setIsHydrated(false);
       });
@@ -131,12 +144,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // Compatibilidad con sesiones guardadas antes de agregar
         // scheduledForLocal.
         setScheduledForLocalState(stored.scheduledForLocal ?? null);
+        setDeliveryAddressState(stored.deliveryAddress ?? "");
+        setDeliveryInstructionsState(stored.deliveryInstructions ?? "");
       } else {
         setCustomerDataState(null);
         setOrigin("UNKNOWN");
         setTablePublicCode(null);
         setTableNumber(null);
         setScheduledForLocalState(null);
+        setDeliveryAddressState("");
+        setDeliveryInstructionsState("");
       }
 
       setLoadedScope(restaurantPublicId);
@@ -160,6 +177,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       tablePublicCode,
       tableNumber,
       scheduledForLocal,
+      deliveryAddress,
+      deliveryInstructions,
     };
 
     writeJsonSessionStorage(sessionStorageKey(restaurantPublicId), payload);
@@ -169,6 +188,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     tablePublicCode,
     tableNumber,
     scheduledForLocal,
+    deliveryAddress,
+    deliveryInstructions,
     isReady,
     restaurantPublicId,
   ]);
@@ -219,6 +240,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [isReady, origin, tablePublicCode],
   );
 
+  const setDeliveryDetails = useCallback(
+    (address: string, instructions: string) => {
+      if (!isReady) return;
+      setDeliveryAddressState(address);
+      setDeliveryInstructionsState(instructions);
+    },
+    [isReady],
+  );
+
   const setDemoOrigin = useCallback(
     (state: { origin: OrderOrigin; tableNumber: number | null }) => {
       if (!isReady) return;
@@ -239,6 +269,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setTablePublicCode(null);
     setTableNumber(null);
     setScheduledForLocalState(null);
+    setDeliveryAddressState("");
+    setDeliveryInstructionsState("");
 
     removeSessionStorage(sessionStorageKey(restaurantPublicId));
   }, [restaurantPublicId]);
@@ -252,6 +284,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         tablePublicCode,
         tableNumber,
         scheduledForLocal,
+        deliveryAddress,
+        deliveryInstructions,
         customerData,
         isCustomerRegistered,
         isHydrated,
@@ -260,6 +294,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setTableOrigin,
         setOrderOrigin,
         setScheduledForLocal,
+        setDeliveryDetails,
         setDemoOrigin,
         clearSession,
       }}

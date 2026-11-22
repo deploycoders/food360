@@ -34,7 +34,6 @@ export default function CustomerForm({
   isOpen,
   onClose,
   onSubmit,
-  restaurantName,
   initialData,
 }: CustomerFormProps) {
   const shouldReduceMotion = useReducedMotion();

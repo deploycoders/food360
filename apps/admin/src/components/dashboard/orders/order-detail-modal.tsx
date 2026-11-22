@@ -1,18 +1,34 @@
 "use client";
 
-import React from "react";
+import { useEffect, useState } from "react";
 import {
   X,
   Printer,
-  AlertTriangle,
   CheckCircle2,
   ChefHat,
   PackageCheck,
   ClipboardCheck,
   Ban,
   LoaderCircle,
+  Minus,
+  Plus,
+  Save,
+  Trash2,
+  Check,
+  XCircle,
+  History,
 } from "lucide-react";
 import type { Order, OrderStatus } from "@/types/order";
+import type { Product } from "@/types/menu";
+import type { OrderChangeLog } from "@/types/order-api";
+import { ordersService } from "@/services/orders.service";
+
+interface DraftItem {
+  productId: string | null;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+}
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -22,6 +38,12 @@ interface OrderDetailModalProps {
     newStatus: OrderStatus,
   ) => void | Promise<void>;
   updating?: boolean;
+  products: Product[];
+  canEditItems: boolean;
+  savingItems: boolean;
+  onUpdateItems: (orderId: string, items: { product_id: string; quantity: number }[]) => void | Promise<void>;
+  onResolveChangeRequest: (orderId: string, requestId: string, accept: boolean) => void | Promise<void>;
+  resolvingChangeRequestId: string | null;
 }
 
 const NEXT_ACTIONS: Partial<
@@ -71,6 +93,15 @@ const STATUS_LABELS: Record<Exclude<OrderStatus, "all">, string> = {
   cancelled: "Cancelada",
 };
 
+const LOG_OPERATION_LABELS: Record<string, string> = {
+  OPEN_SESSION: "Sesión de mesa abierta",
+  CLOSE_SESSION: "Sesión de mesa cerrada",
+  CREATE_ADMIN_ORDER: "Orden creada por administrador",
+  UPDATE_ORDER_STATUS: "Estado actualizado",
+  EDIT_ORDER_ITEMS: "Artículos editados",
+  RESOLVE_CHANGE_REQUEST: "Solicitud de cambio resuelta",
+};
+
 function formatMoney(value: number): string {
   return new Intl.NumberFormat("es", {
     style: "currency",
@@ -94,16 +125,79 @@ export function OrderDetailModal({
   onClose,
   onUpdateStatus,
   updating = false,
+  products,
+  canEditItems,
+  savingItems,
+  onUpdateItems,
+  onResolveChangeRequest,
+  resolvingChangeRequestId,
 }: OrderDetailModalProps) {
+  const [draftItems, setDraftItems] = useState<DraftItem[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [logs, setLogs] = useState<OrderChangeLog[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setDraftItems(order?.items.map((item) => ({
+        productId: item.productId,
+        name: item.name,
+        quantity: item.qty,
+        unitPrice: item.unitPrice,
+      })) ?? []);
+      setSelectedProductId("");
+      setLogs([]);
+      setShowLogs(false);
+    });
+    return () => { cancelled = true; };
+  }, [order?.id, order?.items]);
+
+  const fetchLogs = (orderId: string) => {
+    setLoadingLogs(true);
+    ordersService
+      .getOrderLogs(orderId)
+      .then((data) => { setLogs(data); })
+      .catch(() => { setLogs([]); })
+      .finally(() => { setLoadingLogs(false); });
+  };
+
+  const handleToggleLogs = () => {
+    setShowLogs((prev) => {
+      const next = !prev;
+      if (next && order?.id && logs.length === 0) {
+        fetchLogs(order.id);
+      }
+      return next;
+    });
+  };
+
   if (!order) return null;
 
   const nextAction = NEXT_ACTIONS[order.status];
+  const editable = canEditItems && ["pending", "confirmed"].includes(order.status);
   const canCancel =
     order.status !== "cancelled" && order.status !== "completed";
 
   const handleUpdate = async (status: Exclude<OrderStatus, "all">) => {
     await onUpdateStatus(order.id, status);
   };
+
+  const addSelectedProduct = () => {
+    const product = products.find((item) => item.id === selectedProductId);
+    if (!product) return;
+    setDraftItems((items) => {
+      const existing = items.find((item) => item.productId === product.id);
+      return existing
+        ? items.map((item) => item.productId === product.id ? { ...item, quantity: item.quantity + 1 } : item)
+        : [...items, { productId: product.id, name: product.name, quantity: 1, unitPrice: product.price }];
+    });
+    setSelectedProductId("");
+  };
+
+  const draftTotal = draftItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 
   return (
     <div
@@ -170,6 +264,13 @@ export function OrderDetailModal({
               </p>
             </div>
 
+            {order.type === "delivery" && order.deliveryInstructions && (
+              <div className="col-span-2">
+                <p className="text-xs text-muted-foreground">Indicaciones de entrega</p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{order.deliveryInstructions}</p>
+              </div>
+            )}
+
             <div className="col-span-2">
               <p className="text-xs text-muted-foreground">Fecha de creación</p>
               <p className="mt-1 text-sm text-foreground">
@@ -179,25 +280,40 @@ export function OrderDetailModal({
           </div>
 
           <section>
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Productos solicitados
-            </h3>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {editable ? "Editar artículos" : "Productos solicitados"}
+              </h3>
+              {!editable && ["in_kitchen", "ready", "served", "completed"].includes(order.status) && (
+                <span className="text-[10px] text-muted-foreground">Protegidos al iniciar preparación</span>
+              )}
+            </div>
 
-            {order.items.length === 0 ? (
+            {editable && (
+              <div className="mb-3 flex gap-2">
+                <select value={selectedProductId} onChange={(event) => setSelectedProductId(event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-xs text-foreground">
+                  <option value="">Añadir producto…</option>
+                  {products.filter((product) => product.isActive && !product.isOutOfStock).map((product) => <option key={product.id} value={product.id}>{product.name} · {formatMoney(product.price)}</option>)}
+                </select>
+                <button type="button" onClick={addSelectedProduct} disabled={!selectedProductId} className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border px-3 text-xs font-semibold disabled:opacity-50"><Plus className="h-4 w-4" />Añadir</button>
+              </div>
+            )}
+
+            {(editable ? draftItems.length === 0 : order.items.length === 0) ? (
               <p className="rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-                Esta orden no tiene productos registrados.
+                {editable ? "Añade productos para guardar los cambios." : "Esta orden no tiene productos registrados."}
               </p>
             ) : (
               <div className="space-y-2">
-                {order.items.map((item) => (
+                {(editable ? draftItems : order.items).map((item, index) => (
                   <div
-                    key={item.id}
+                    key={"id" in item ? item.id : `${item.productId ?? item.name}-${index}`}
                     className="flex items-start justify-between gap-3 rounded-xl border border-border bg-card p-3"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-foreground">
                         <span className="mr-2 font-mono font-bold text-accent">
-                          {item.qty}×
+                          {"quantity" in item ? item.quantity : item.qty}×
                         </span>
                         {item.name}
                       </p>
@@ -206,11 +322,100 @@ export function OrderDetailModal({
                       </p>
                     </div>
 
-                    <p className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                      {formatMoney(item.unitPrice * item.qty)}
-                    </p>
+                    {editable ? (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button type="button" aria-label={`Quitar una unidad de ${item.name}`} onClick={() => setDraftItems((current) => current.flatMap((draft, draftIndex) => draftIndex !== index ? [draft] : draft.quantity > 1 ? [{ ...draft, quantity: draft.quantity - 1 }] : []))} className="flex size-8 items-center justify-center rounded-md border border-border"><Minus className="h-3.5 w-3.5" /></button>
+                        <button type="button" aria-label={`Añadir una unidad de ${item.name}`} onClick={() => setDraftItems((current) => current.map((draft, draftIndex) => draftIndex === index ? { ...draft, quantity: draft.quantity + 1 } : draft))} className="flex size-8 items-center justify-center rounded-md border border-border"><Plus className="h-3.5 w-3.5" /></button>
+                        <button type="button" aria-label={`Eliminar ${item.name}`} onClick={() => setDraftItems((current) => current.filter((_, draftIndex) => draftIndex !== index))} className="flex size-8 items-center justify-center rounded-md border border-destructive/30 text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
+                      </div>
+                    ) : <p className="shrink-0 text-sm font-semibold tabular-nums text-foreground">{formatMoney(item.unitPrice * ("quantity" in item ? item.quantity : item.qty))}</p>}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {editable && (
+              <button type="button" onClick={() => void onUpdateItems(order.id, draftItems.flatMap((item) => item.productId ? [{ product_id: item.productId, quantity: item.quantity }] : []))} disabled={savingItems || draftItems.length === 0 || draftItems.some((item) => !item.productId)} className="mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50">
+                {savingItems ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                {savingItems ? "Guardando artículos…" : "Guardar cambios"}
+              </button>
+            )}
+          </section>
+
+          {order.changeRequests.length > 0 && (
+            <section className="space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Solicitudes de cambio del cliente</h3>
+              {order.changeRequests.map((request) => (
+                <article key={request.id} className="rounded-xl border border-border bg-card p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-foreground">{request.status === "PENDING" ? "Pendiente de revisión" : request.status === "ACCEPTED" ? "Aceptada" : "Rechazada"}</p>
+                    <time className="text-[10px] text-muted-foreground">{formatDate(request.createdAt)}</time>
+                  </div>
+                  <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                    {request.items.map((item) => {
+                      const product = products.find((candidate) => candidate.id === item.productId);
+                      return <li key={item.productId}>{item.quantity}× {product?.name ?? `Producto ${item.productId.slice(0, 8)}`}</li>;
+                    })}
+                  </ul>
+                  {request.status === "PENDING" && (
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" disabled={resolvingChangeRequestId === request.id} onClick={() => void onResolveChangeRequest(order.id, request.id, true)} className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-50"><Check className="h-3.5 w-3.5" />Aceptar y aplicar</button>
+                      <button type="button" disabled={resolvingChangeRequestId === request.id} onClick={() => void onResolveChangeRequest(order.id, request.id, false)} className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground disabled:opacity-50"><XCircle className="h-3.5 w-3.5" />Rechazar</button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </section>
+          )}
+
+          <section className="space-y-2">
+            <button
+              type="button"
+              onClick={handleToggleLogs}
+              className="flex w-full items-center justify-between rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs font-semibold text-muted-foreground transition hover:bg-muted/40 hover:text-foreground"
+            >
+              <span className="flex items-center gap-1.5">
+                <History className="h-3.5 w-3.5" />
+                Historial de auditoría {logs.length > 0 && `(${logs.length})`}
+              </span>
+              <span className="text-[11px] font-normal">{showLogs ? "Ocultar" : "Ver registros"}</span>
+            </button>
+
+            {showLogs && (
+              <div className="space-y-2 rounded-xl border border-border bg-card p-3">
+                {loadingLogs ? (
+                  <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    Cargando historial de cambios…
+                  </div>
+                ) : logs.length === 0 ? (
+                  <p className="py-1 text-xs text-muted-foreground">
+                    No hay registros de auditoría para esta orden.
+                  </p>
+                ) : (
+                  <ul className="space-y-2 text-xs">
+                    {logs.map((log) => (
+                      <li
+                        key={log.id}
+                        className="flex flex-col gap-1 border-b border-border/40 pb-2 last:border-0 last:pb-0"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-foreground">
+                            {LOG_OPERATION_LABELS[log.operation] ?? log.operation}
+                          </span>
+                          <time className="text-[10px] text-muted-foreground">
+                            {formatDate(log.created_at)}
+                          </time>
+                        </div>
+                        {log.user_id && (
+                          <p className="text-[10px] text-muted-foreground">
+                            Usuario: {log.user_id}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
           </section>
@@ -221,7 +426,7 @@ export function OrderDetailModal({
                 Total de la orden
               </span>
               <span className="text-xl font-bold tabular-nums text-accent">
-                {formatMoney(order.total)}
+                {formatMoney(editable ? draftTotal : order.total)}
               </span>
             </div>
             <p className="mt-2 text-xs text-muted-foreground">

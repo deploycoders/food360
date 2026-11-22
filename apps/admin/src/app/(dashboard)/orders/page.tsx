@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 
@@ -111,8 +111,12 @@ export default function OrdersPage() {
   const [currentPage, setCurrentPage] = useState(1);
 
   const [createOrderOpen, setCreateOrderOpen] = useState(false);
+  const [initialTableId, setInitialTableId] = useState<string | null>(null);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [savingOrderItemsId, setSavingOrderItemsId] = useState<string | null>(null);
+  const [resolvingChangeRequestId, setResolvingChangeRequestId] = useState<string | null>(null);
+  const orderSelectionRef = useRef(0);
 
   const { restaurantId, role } = useRestaurant();
 
@@ -176,10 +180,12 @@ export default function OrdersPage() {
 
     // Abrir el formulario de creación.
     setCreateOrderOpen(true);
+    setInitialTableId(params.get("tableId"));
 
     // Eliminar el parámetro para evitar que vuelva a abrirse
     // al recargar la página.
     params.delete("createOrder");
+    params.delete("tableId");
 
     // Conservar cualquier otro parámetro que pudiera existir.
     const remainingParams = params.toString();
@@ -223,6 +229,50 @@ export default function OrdersPage() {
     setActiveOrder((currentOrder) =>
       currentOrder?.id === orderId ? null : currentOrder,
     );
+  }, []);
+
+  const handleSelectOrder = useCallback((order: Order) => {
+    const selection = ++orderSelectionRef.current;
+    setActiveOrder(order);
+    if (["pending", "confirmed"].includes(order.status) && products.length === 0) {
+      void loadProducts();
+    }
+    void ordersService.getOrderById(order.id).then((apiOrder) => {
+      if (selection === orderSelectionRef.current) setActiveOrder(mapApiOrder(apiOrder));
+    }).catch((error) => {
+      toast.error(error instanceof Error ? error.message : "No se pudo actualizar el detalle del pedido.");
+    });
+  }, [loadProducts, products.length]);
+
+  const handleUpdateItems = useCallback(async (
+    orderId: string,
+    items: { product_id: string; quantity: number }[],
+  ) => {
+    setSavingOrderItemsId(orderId);
+    try {
+      const updated = mapApiOrder(await ordersService.updateItems(orderId, { items }));
+      setOrders((current) => current.map((order) => order.id === orderId ? updated : order));
+      setActiveOrder((current) => current?.id === orderId ? updated : current);
+      toast.success("Los artículos y el total se guardaron correctamente.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudieron guardar los cambios.");
+    } finally {
+      setSavingOrderItemsId(null);
+    }
+  }, []);
+
+  const handleResolveChangeRequest = useCallback(async (orderId: string, requestId: string, accept: boolean) => {
+    setResolvingChangeRequestId(requestId);
+    try {
+      const updated = mapApiOrder(await ordersService.resolveChangeRequest(orderId, requestId, accept));
+      setOrders((current) => current.map((order) => order.id === orderId ? updated : order));
+      setActiveOrder((current) => current?.id === orderId ? updated : current);
+      toast.success(accept ? "Se aplicó la solicitud y se recalculó el total." : "Solicitud rechazada.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo resolver la solicitud.");
+    } finally {
+      setResolvingChangeRequestId(null);
+    }
   }, []);
 
   useOrdersRealtime({
@@ -513,7 +563,7 @@ export default function OrdersPage() {
 
       <OrdersTable
         orders={paginatedOrders}
-        onSelectOrder={setActiveOrder}
+        onSelectOrder={handleSelectOrder}
         loading={loading}
       />
 
@@ -569,14 +619,27 @@ export default function OrdersPage() {
 
       <OrderDetailModal
         order={activeOrder}
-        onClose={() => setActiveOrder(null)}
+        onClose={() => {
+          orderSelectionRef.current += 1;
+          setActiveOrder(null);
+        }}
         onUpdateStatus={handleUpdateStatus}
         updating={updatingOrderId === activeOrder?.id}
+        products={products}
+        canEditItems={Boolean(role && hasPermission(role as AppRole, "orders.update"))}
+        savingItems={savingOrderItemsId === activeOrder?.id}
+        onUpdateItems={handleUpdateItems}
+        onResolveChangeRequest={handleResolveChangeRequest}
+        resolvingChangeRequestId={resolvingChangeRequestId}
       />
 
       <CreateOrderModal
         open={createOrderOpen}
-        onClose={() => setCreateOrderOpen(false)}
+        initialTableId={initialTableId}
+        onClose={() => {
+          setCreateOrderOpen(false);
+          setInitialTableId(null);
+        }}
         onCreated={loadOrders}
         products={products}
       />

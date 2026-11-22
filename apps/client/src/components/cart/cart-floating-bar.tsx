@@ -6,11 +6,15 @@ import { ArrowRight, ShoppingBag } from "lucide-react";
 
 import { useCart } from "@/context/CartContext";
 import { useSession } from "@/context/SessionContext";
+import { useTenant } from "@/context/TenantContext";
+import { getRestaurantPath } from "@/lib/restaurant-navigation";
 import { formatCurrency, formatOriginLabel } from "@/lib/formatters";
 
 export default function CartFloatingBar() {
   const { totalItems, totalPrice, isReady } = useCart();
   const { origin, tableNumber } = useSession();
+  const { slug } = useTenant();
+  const cartHref = getRestaurantPath("/cart", slug);
 
   const shouldReduceMotion = useReducedMotion();
 
@@ -42,7 +46,7 @@ export default function CartFloatingBar() {
       className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3"
     >
       <Link
-        href="/cart"
+        href={cartHref}
         aria-label={cartLabel}
         className="group pointer-events-auto flex w-full max-w-lg items-center justify-between gap-3 rounded-2xl bg-(--color-text-primary) px-4 py-3.5 shadow-[0_12px_35px_rgba(0,0,0,0.18)] transition-[border-color,box-shadow,transform] duration-200 hover:shadow-[0_16px_40px_rgba(0,0,0,0.24)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-(--color-accent-terracotta)"
       >

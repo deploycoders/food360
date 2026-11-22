@@ -30,4 +30,11 @@ export interface Order {
   items: OrderItem[];
   total: number;
   status: Exclude<OrderStatus, "all">;
+  deliveryInstructions?: string | null;
+  changeRequests: {
+    id: string;
+    status: "PENDING" | "ACCEPTED" | "REJECTED";
+    createdAt: string;
+    items: { productId: string; quantity: number }[];
+  }[];
 }

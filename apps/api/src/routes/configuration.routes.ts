@@ -79,7 +79,7 @@ function isValidOptionalText(
 }
 
 const PUBLIC_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
-const RESERVED_PUBLIC_SLUGS = new Set(["menu", "cart", "r"]);
+const RESERVED_PUBLIC_SLUGS = new Set(["menu", "cart", "order", "r"]);
 
 function isAvailablePublicSlug(value: string): boolean {
   return PUBLIC_SLUG_PATTERN.test(value) && !RESERVED_PUBLIC_SLUGS.has(value);

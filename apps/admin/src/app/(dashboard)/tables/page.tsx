@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { Table } from "@food360/types";
 import { hasPermission, type AppRole } from "@food360/types";
@@ -10,6 +10,7 @@ import { TableFormModal } from "@/components/dashboard/tables/table-form-modal";
 import { TableQrModal } from "@/components/dashboard/tables/table-qr-modal";
 import { TablesGrid } from "@/components/dashboard/tables/tables-grid";
 import { TablesSkeleton } from "@/components/dashboard/tables/tables-skeleton";
+import { TableSessionModal } from "@/components/dashboard/tables/table-session-modal";
 
 import { confirmDeleteTable, showTimedToast } from "@/app/lib/swal";
 
@@ -19,6 +20,8 @@ import {
   getTables,
   updateTable,
 } from "@/services/tables.service";
+import { useRestaurant } from "@/context/RestaurantContext";
+import { createClient } from "@/lib/supabase/client";
 
 export default function TablesPage() {
   const [tables, setTables] = useState<Table[]>([]);
@@ -31,50 +34,53 @@ export default function TablesPage() {
 
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [selectedQrTable, setSelectedQrTable] = useState<Table | null>(null);
+  const [selectedSessionTable, setSelectedSessionTable] = useState<Table | null>(null);
 
-  // Temporalmente usamos admin.
-  // Después lo conectamos al userRole real del Dashboard.
-  const userRole: AppRole = "admin";
+  const { role, restaurantId } = useRestaurant();
+  const userRole = role as AppRole | null;
 
-  const canView = hasPermission(userRole, "tables.view");
-  const canManage = hasPermission(userRole, "tables.manage");
+  const canView = Boolean(userRole && hasPermission(userRole, "tables.view"));
+  const canManage = Boolean(userRole && hasPermission(userRole, "tables.manage"));
+
+  const loadTables = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await getTables();
+      setTables(data);
+      return data;
+    } catch (err) {
+      console.error("Error cargando mesas:", err);
+      setError(err instanceof Error ? err.message : "No se pudieron cargar las mesas");
+      return [];
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadTables(); }, [loadTables]);
 
   useEffect(() => {
-    let mounted = true;
+    if (!restaurantId) return;
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`table-session-changes:${restaurantId}`)
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "table_sessions",
+        filter: `restaurant_id=eq.${restaurantId}`,
+      }, () => { void loadTables(); })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "orders",
+        filter: `restaurant_id=eq.${restaurantId}`,
+      }, () => { void loadTables(); })
+      .subscribe();
 
-    async function loadTables() {
-      try {
-        setLoading(true);
-        setError(null);
-
-        const data = await getTables();
-
-        if (mounted) {
-          setTables(data);
-        }
-      } catch (err) {
-        console.error("Error cargando mesas:", err);
-
-        if (mounted) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "No se pudieron cargar las mesas",
-          );
-        }
-      } finally {
-        if (mounted) {
-          setLoading(false);
-        }
-      }
-    }
-
-    loadTables();
-
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    return () => { void supabase.removeChannel(channel); };
+  }, [loadTables, restaurantId]);
 
   const handleCreateTable = () => {
     setSelectedTable(null);
@@ -101,6 +107,10 @@ export default function TablesPage() {
   const handleCloseQrModal = () => {
     setIsQrModalOpen(false);
     setSelectedQrTable(null);
+  };
+
+  const handleViewSession = (table: Table) => {
+    setSelectedSessionTable(table);
   };
 
   const handleSubmitTable = async (tableNumber: number) => {
@@ -196,6 +206,7 @@ export default function TablesPage() {
           onEdit={handleEditTable}
           onDelete={handleDeleteTable}
           onShowQr={handleShowQr}
+        onViewSession={handleViewSession}
         />
       )}
 
@@ -211,6 +222,18 @@ export default function TablesPage() {
         isOpen={isQrModalOpen}
         table={selectedQrTable}
         onClose={handleCloseQrModal}
+      />
+
+      <TableSessionModal
+        table={selectedSessionTable}
+        canClose={canManage}
+        onClose={() => setSelectedSessionTable(null)}
+        onChanged={async () => {
+          const updated = await loadTables();
+          if (selectedSessionTable) {
+            setSelectedSessionTable(updated.find((table) => table.id === selectedSessionTable.id) ?? null);
+          }
+        }}
       />
     </div>
   );
