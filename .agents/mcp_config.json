@@ -1,0 +1,8 @@
+{
+    "mcpServers": {
+        "food360-production": {
+            "serverUrl": "https://mcp.supabase.com/mcp?project_ref=hpznqmftdrwawfatlwry&read_only=true&features=database,docs",
+            "timeoutSeconds": 600
+        }
+    }
+}

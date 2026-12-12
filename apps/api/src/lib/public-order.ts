@@ -369,6 +369,7 @@ export interface ExecuteOrderResult {
       table_number: number | null;
       status: string;
       total_amount: number;
+      currency_snapshot?: string | null;
       item_count: number;
       scheduled_for: string | null;
     };
@@ -392,11 +393,65 @@ export const publicOrderDb = {
   }) => {
     return supabaseAdmin.rpc("create_public_order_with_details", params);
   },
-  getPublicOrderCode: async (orderId: string) => supabaseAdmin
-    .from("orders")
-    .select("public_order_code, order_items(product_id, product_name, quantity, unit_price)")
-    .eq("id", orderId)
-    .single(),
+  getPublicOrderCode: async (
+    orderId: string,
+  ): Promise<{
+    data: {
+      public_order_code: string;
+      currency_snapshot?: string | null;
+      order_items: Array<{
+        product_id: string;
+        product_name: string;
+        quantity: number;
+        unit_price: number | string;
+      }>;
+    } | null;
+    error: { code?: string; message?: string } | null;
+  }> => {
+    const withCurrency = await supabaseAdmin
+      .from("orders")
+      .select("public_order_code, currency_snapshot, order_items(product_id, product_name, quantity, unit_price)")
+      .eq("id", orderId)
+      .single();
+
+    if (
+      withCurrency.error &&
+      ["42703", "PGRST204"].includes(withCurrency.error.code ?? "")
+    ) {
+      const fallback = await supabaseAdmin
+        .from("orders")
+        .select("public_order_code, order_items(product_id, product_name, quantity, unit_price)")
+        .eq("id", orderId)
+        .single();
+      return fallback as unknown as {
+        data: {
+          public_order_code: string;
+          currency_snapshot?: string | null;
+          order_items: Array<{
+            product_id: string;
+            product_name: string;
+            quantity: number;
+            unit_price: number | string;
+          }>;
+        } | null;
+        error: { code?: string; message?: string } | null;
+      };
+    }
+
+    return withCurrency as unknown as {
+      data: {
+        public_order_code: string;
+        currency_snapshot?: string | null;
+        order_items: Array<{
+          product_id: string;
+          product_name: string;
+          quantity: number;
+          unit_price: number | string;
+        }>;
+      } | null;
+      error: { code?: string; message?: string } | null;
+    };
+  },
 };
 
 export async function executeCreatePublicOrder(
@@ -601,6 +656,12 @@ export async function executeCreatePublicOrder(
         table_number: result.table_number,
         status: result.status,
         total_amount: Number(result.total_amount),
+        currency_snapshot:
+          typeof (orderCode as unknown as { currency_snapshot?: unknown })
+            .currency_snapshot === "string"
+            ? (orderCode as unknown as { currency_snapshot: string })
+                .currency_snapshot
+            : null,
         item_count: Number(result.item_count),
         scheduled_for: result.scheduled_for ?? null,
       },

@@ -2,7 +2,9 @@
 
 import React from "react";
 import { Clock } from "lucide-react";
+import { formatCurrency } from "@food360/types";
 
+import { useRestaurant } from "@/context/RestaurantContext";
 import { DisponibilityItem } from "@/types/disponibility";
 
 interface StockCardProps {
@@ -12,6 +14,7 @@ interface StockCardProps {
 }
 
 export function StockCard({ item, onToggle, canManage }: StockCardProps) {
+  const { currency } = useRestaurant();
   return (
     <div
       className={`group relative flex flex-col justify-between rounded-2xl border bg-card p-5 transition-all duration-200 ${
@@ -71,7 +74,7 @@ export function StockCard({ item, onToggle, canManage }: StockCardProps) {
             item.isAvailable ? "text-foreground" : "text-muted-foreground"
           }`}
         >
-          ${item.price.toFixed(2)}
+          {formatCurrency(item.price, currency)}
         </span>
 
         {canManage ? (

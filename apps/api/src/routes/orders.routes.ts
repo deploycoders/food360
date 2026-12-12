@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { supabaseAdmin } from "@food360/database";
 import { hasPermission } from "@food360/types";
+import { processPendingNotificationEvents } from "../lib/notifications.service.js";
 
 export const ordersRouter: Router = Router();
 
@@ -189,6 +190,12 @@ ordersRouter.patch("/:id/items", async (req: Request, res: Response) => {
       .eq("restaurant_id", req.restaurantId)
       .single();
     if (readError) throw readError;
+    await processPendingNotificationEvents({
+      orderId: req.params.id,
+      limit: 5,
+    }).catch((err) => {
+      console.error("Error procesando outbox tras cambio de estado:", err);
+    });
     return res.json({ success: true, data });
   } catch (error) {
     console.error("Error al modificar artículos del pedido:", error);
@@ -229,6 +236,12 @@ ordersRouter.patch("/:id/change-requests/:requestId", async (req: Request, res: 
       .eq("restaurant_id", req.restaurantId)
       .order("created_at", { ascending: false });
     if (requestsError) throw requestsError;
+    await processPendingNotificationEvents({
+      orderId: req.params.id,
+      limit: 5,
+    }).catch((err) => {
+      console.error("Error procesando outbox tras resolver solicitud de cambio:", err);
+    });
     return res.json({ success: true, data: { ...data, public_order_change_requests: requests ?? [] } });
   } catch (error) {
     console.error("Error al resolver solicitud de cambio:", error);
@@ -270,6 +283,12 @@ ordersRouter.patch("/:id/status", async (req: Request, res: Response) => {
       .eq("restaurant_id", req.restaurantId)
       .single();
     if (readError) throw readError;
+    await processPendingNotificationEvents({
+      orderId: req.params.id,
+      limit: 5,
+    }).catch((err) => {
+      console.error("Error procesando outbox tras cambio de estado:", err);
+    });
     return res.json({ success: true, data });
   } catch (error) {
     console.error("Error al actualizar estado del pedido:", error);

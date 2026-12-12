@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { useCart } from "@/context/CartContext";
+import { useOrderEdit } from "@/context/OrderEditContext";
 import { useSession } from "@/context/SessionContext";
 import { useTenant } from "@/context/TenantContext";
 import { getRestaurantPath } from "@/lib/restaurant-navigation";
@@ -33,11 +34,13 @@ export default function MenuTopHeader({
   brandSubtitle = "FOOD · ORDER · ENJOY",
 }: MenuTopHeaderProps) {
   const { totalItems } = useCart();
+  const { draft, isCatalogEditActive, totalDraftItems } = useOrderEdit();
   const { origin, tableNumber } = useSession();
   const { slug } = useTenant();
   const restaurantHref = getRestaurantPath("/", slug);
   const cartHref = getRestaurantPath("/cart", slug);
   const ordersHref = getRestaurantPath("/order", slug);
+  const editReturnHref = draft ? `${draft.returnPath}?edit=1` : ordersHref;
 
   const shouldReduceMotion = useReducedMotion();
   const originLabel = formatOriginLabel(origin, tableNumber);
@@ -58,9 +61,17 @@ export default function MenuTopHeader({
         {/* 1. Identidad y navegación */}
         <div className="mb-3 grid grid-cols-[92px_minmax(0,1fr)_92px] items-center">
           <Link
-            href={restaurantHref}
-            aria-label="Volver al restaurante"
-            title="Volver al restaurante"
+            href={isCatalogEditActive ? editReturnHref : restaurantHref}
+            aria-label={
+              isCatalogEditActive
+                ? "Volver al seguimiento del pedido"
+                : "Volver al restaurante"
+            }
+            title={
+              isCatalogEditActive
+                ? "Volver al seguimiento del pedido"
+                : "Volver al restaurante"
+            }
             className="flex size-11 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
           >
             <ArrowLeft size={19} strokeWidth={1.8} aria-hidden="true" />
@@ -87,23 +98,29 @@ export default function MenuTopHeader({
             </Link>
 
             <Link
-              href={cartHref}
+              href={isCatalogEditActive ? editReturnHref : cartHref}
               aria-label={
-                totalItems > 0
-                  ? `Ver carrito, ${totalItems} productos`
-                  : "Ver carrito"
+                isCatalogEditActive
+                  ? `Volver a la modificación, ${totalDraftItems} productos`
+                  : totalItems > 0
+                    ? `Ver carrito, ${totalItems} productos`
+                    : "Ver carrito"
               }
-              title="Ver carrito"
+              title={isCatalogEditActive ? "Volver a tu modificación" : "Ver carrito"}
               className="relative flex size-11 shrink-0 items-center justify-center rounded-full border border-(--color-border) bg-(--color-bg-surface) text-(--color-text-primary) no-underline transition-colors hover:border-(--color-border-dark) hover:bg-(--color-bg-base) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-terracotta)"
             >
               <ShoppingBag size={18} strokeWidth={1.7} aria-hidden="true" />
 
-              {totalItems > 0 && (
+              {(isCatalogEditActive ? totalDraftItems : totalItems) > 0 && (
                 <span
                   aria-hidden="true"
-                  className="absolute -right-1 -top-1 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-(--color-bg-base) bg-(--color-accent-terracotta) px-1 text-[9px] font-bold leading-none text-(--color-text-primary)"
+                  className="absolute -right-1 -top-1 z-10 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-(--color-bg-base) bg-(--color-accent-terracotta) px-1 text-[9px] font-bold leading-none text-white"
                 >
-                  {totalItems > 99 ? "99+" : totalItems}
+                  {(isCatalogEditActive ? totalDraftItems : totalItems) > 99
+                    ? "99+"
+                    : isCatalogEditActive
+                      ? totalDraftItems
+                      : totalItems}
                 </span>
               )}
             </Link>

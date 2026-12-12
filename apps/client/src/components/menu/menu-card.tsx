@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { MenuItem } from "@/types";
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface MenuCardProps {
   item: MenuItem;
@@ -12,6 +13,7 @@ interface MenuCardProps {
 
 export default function MenuCard({ item, index }: MenuCardProps) {
   const { addItem, getItemQuantity } = useCart();
+  const { currency } = useTenant();
   const [isAdding, setIsAdding] = useState(false);
   const quantity = getItemQuantity(item.id);
 
@@ -57,7 +59,7 @@ export default function MenuCard({ item, index }: MenuCardProps) {
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-base font-bold text-(--color-primary) sm:text-lg">
-              {formatCurrency(item.price)}
+              {formatCurrency(item.price, currency)}
             </span>
 
             <button

@@ -1,3 +1,5 @@
+import { normalizeCurrencyCode } from "@food360/types";
+import { generateUuidV4 } from "@/lib/uuid";
 import type {
   CartItem,
   CustomerData,
@@ -16,6 +18,7 @@ interface ApiOrderResponse {
     table_number?: unknown;
     status?: unknown;
     total_amount?: unknown;
+    currency_snapshot?: unknown;
     item_count?: unknown;
     scheduled_for?: unknown;
     tracking_token?: unknown;
@@ -83,7 +86,7 @@ function getSubmissionCredentials(
     .replaceAll("=", "");
   const credentials = {
     fingerprint,
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey: generateUuidV4(),
     trackingToken,
   };
 
@@ -352,6 +355,11 @@ export async function submitOrder(
     deliveryInstructions:
       origin === "DELIVERY" ? deliveryInstructions?.trim() || null : null,
     total: serverTotal,
+    currencySnapshot: normalizeCurrencyCode(
+      typeof data.currency_snapshot === "string"
+        ? data.currency_snapshot
+        : null,
+    ),
     itemCount: serverItemCount,
     createdAt: new Date().toISOString(),
     status: confirmedStatus,

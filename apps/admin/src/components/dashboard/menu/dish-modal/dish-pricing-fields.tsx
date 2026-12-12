@@ -2,7 +2,9 @@
 
 import { motion } from "motion/react";
 import { Controller, type Control, type FieldErrors } from "react-hook-form";
+import { getCurrencySymbol } from "@food360/types";
 
+import { useRestaurant } from "@/context/RestaurantContext";
 import type { ProductFormValues } from "@/schemas/product.schema";
 
 interface DishPricingFieldsProps {
@@ -25,6 +27,9 @@ function FieldError({ message }: { message?: string }) {
 }
 
 export function DishPricingFields({ control, errors }: DishPricingFieldsProps) {
+  const { currency } = useRestaurant();
+  const currencyPrefix = getCurrencySymbol(currency) ?? "—";
+
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       {/* Precio */}
@@ -34,12 +39,13 @@ export function DishPricingFields({ control, errors }: DishPricingFieldsProps) {
         render={({ field }) => (
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-foreground">
-              Precio <span className="text-destructive">*</span>
+              Precio {currency ? `(${currency})` : ""}{" "}
+              <span className="text-destructive">*</span>
             </label>
 
             <div className="relative">
-              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
-                $
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-muted-foreground">
+                {currencyPrefix}
               </span>
 
               <input
@@ -53,7 +59,7 @@ export function DishPricingFields({ control, errors }: DishPricingFieldsProps) {
                   field.onChange(value === "" ? 0 : Number(value));
                 }}
                 onBlur={field.onBlur}
-                className={`w-full rounded-xl border bg-background py-2.5 pl-8 pr-3.5 text-sm text-foreground outline-none transition-all ${
+                className={`w-full rounded-xl border bg-background py-2.5 pl-10 pr-3.5 text-sm text-foreground outline-none transition-all ${
                   errors.price
                     ? "border-destructive focus:ring-2 focus:ring-destructive/10"
                     : "border-border focus:border-accent focus:ring-2 focus:ring-accent/10"

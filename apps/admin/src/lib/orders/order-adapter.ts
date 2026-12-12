@@ -1,3 +1,4 @@
+import { normalizeCurrencyCode } from "@food360/types";
 import type { ApiOrder, ApiOrderStatus } from "@/types/order-api";
 import type { Order, OrderItem, OrderStatus, OrderType } from "@/types/order";
 
@@ -66,7 +67,7 @@ export function mapApiOrder(apiOrder: ApiOrder): Order {
 
   return {
     id: apiOrder.id,
-    code: `#${apiOrder.id.slice(0, 8).toUpperCase()}`,
+    code: apiOrder.public_order_code?.trim() || `#${apiOrder.id.slice(0, 8).toUpperCase()}`,
     createdAt: apiOrder.created_at,
     type,
     tableOrDestination: apiOrder.origin === "DELIVERY" && apiOrder.delivery_address
@@ -77,6 +78,7 @@ export function mapApiOrder(apiOrder: ApiOrder): Order {
     customerPhone: apiOrder.customer_phone_snapshot?.trim() || customer?.phone?.trim() || undefined,
     items: (apiOrder.order_items ?? []).map(mapItem),
     total: toNumber(apiOrder.total_amount),
+    currencySnapshot: normalizeCurrencyCode(apiOrder.currency_snapshot),
     status: STATUS_MAP[apiOrder.status ?? "PENDING"],
     changeRequests: (apiOrder.public_order_change_requests ?? []).map((request) => ({
       id: request.id,

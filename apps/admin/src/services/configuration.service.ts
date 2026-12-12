@@ -1,5 +1,9 @@
 import { apiFetch } from "@/lib/api-client";
-import type { BusinessProfile, DaySchedule } from "@/types/settings";
+import type {
+  BusinessProfile,
+  ConfigurationImpactSummary,
+  DaySchedule,
+} from "@/types/settings";
 
 interface ApiResponse<T> {
   success: boolean;
@@ -30,8 +34,9 @@ interface ApiRestaurantConfiguration {
   address: string | null;
   currency: string | null;
   timezone: string | null;
-  tax_rate: number | string | null;
   logo_url: string | null;
+  products_count?: number;
+  active_orders_count?: number;
 }
 
 interface ApiRestaurantSchedule {
@@ -67,7 +72,6 @@ function mapProfile(data: ApiRestaurantConfiguration): BusinessProfile {
     address: data.address ?? "",
     currency: data.currency ?? "",
     timezone: data.timezone ?? "",
-    taxRate: Number(data.tax_rate ?? 0),
     logoUrl: data.logo_url ?? undefined,
   };
 }
@@ -88,21 +92,35 @@ function mapSchedules(rows: ApiRestaurantSchedule[]): DaySchedule[] {
 }
 
 export const configurationService = {
-  async getProfile(): Promise<BusinessProfile> {
+  async getProfileWithImpact(): Promise<{
+    profile: BusinessProfile;
+    impact: ConfigurationImpactSummary;
+  }> {
     const response =
       await apiFetch<ApiResponse<ApiRestaurantConfiguration>>("/configuration");
+    const data = unwrapResponse(response);
 
-    return mapProfile(unwrapResponse(response));
+    return {
+      profile: mapProfile(data),
+      impact: {
+        productsCount: Number(data.products_count ?? 0),
+        activeOrdersCount: Number(data.active_orders_count ?? 0),
+      },
+    };
+  },
+
+  async getProfile(): Promise<BusinessProfile> {
+    const result = await this.getProfileWithImpact();
+    return result.profile;
   },
 
   async updateProfile(profile: BusinessProfile): Promise<BusinessProfile> {
-    const payload: Record<string, string | number | null> = {
+    const payload: Record<string, string | null> = {
       name: profile.name.trim(),
       legal_name: profile.legalName.trim() || null,
       phone: profile.phone.trim() || null,
       email: profile.email.trim() || null,
       address: profile.address.trim() || null,
-      tax_rate: profile.taxRate,
     };
 
     // No enviamos una moneda o zona horaria vacía.

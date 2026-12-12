@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { Clock3, Plus, X } from "lucide-react";
-import type { Table } from "@food360/types";
+import { formatCurrency, type Table } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import { closeTableSession, openTableSession } from "@/services/tables.service";
 import { toast } from "sonner";
 
@@ -14,8 +15,12 @@ interface TableSessionModalProps {
 }
 
 export function TableSessionModal({ table, canClose, onClose, onChanged }: TableSessionModalProps) {
+  const { currency: restaurantCurrency } = useRestaurant();
   if (!table) return null;
   const session = table.activeSession;
+  const sessionCurrency =
+    session?.orders.find((item) => item.currencySnapshot)?.currencySnapshot ??
+    restaurantCurrency;
 
   const handleSession = async () => {
     try {
@@ -52,14 +57,14 @@ export function TableSessionModal({ table, canClose, onClose, onChanged }: Table
                   <h3 className="text-sm font-semibold text-foreground">Comanda {index + 1} · {order.status}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">{order.customerName || "Cliente sin nombre"}{order.customerPhone ? ` · ${order.customerPhone}` : ""}</p>
                 </div>
-                <span className="text-sm font-semibold tabular-nums text-foreground">{new Intl.NumberFormat("es", { style: "currency", currency: "EUR" }).format(order.totalAmount)}</span>
+                <span className="text-sm font-semibold tabular-nums text-foreground">{formatCurrency(order.totalAmount, order.currencySnapshot ?? restaurantCurrency)}</span>
               </div>
               <ul className="mt-3 space-y-1.5 border-t border-border pt-3">
-                {order.items.map((item) => <li key={item.id} className="flex justify-between gap-3 text-xs text-muted-foreground"><span>{item.quantity}× {item.productName}</span><span className="shrink-0 tabular-nums">{new Intl.NumberFormat("es", { style: "currency", currency: "EUR" }).format(item.unitPrice * item.quantity)}</span></li>)}
+                {order.items.map((item) => <li key={item.id} className="flex justify-between gap-3 text-xs text-muted-foreground"><span>{item.quantity}× {item.productName}</span><span className="shrink-0 tabular-nums">{formatCurrency(item.unitPrice * item.quantity, order.currencySnapshot ?? restaurantCurrency)}</span></li>)}
               </ul>
             </article>
           ))}
-          {session && <div className="flex justify-between border-t border-border pt-4 text-sm font-semibold text-foreground"><span>Total de la sesión</span><span className="tabular-nums">{new Intl.NumberFormat("es", { style: "currency", currency: "EUR" }).format(session.totalAmount)}</span></div>}
+          {session && <div className="flex justify-between border-t border-border pt-4 text-sm font-semibold text-foreground"><span>Total de la sesión</span><span className="tabular-nums">{formatCurrency(session.totalAmount, sessionCurrency)}</span></div>}
         </div>
 
         <footer className="flex flex-col-reverse gap-2 border-t border-border p-4 sm:flex-row sm:justify-end sm:px-6">

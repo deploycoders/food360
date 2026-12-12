@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { formatCurrency } from "@food360/types";
 
 import { useRestaurant } from "@/context/RestaurantContext";
 import { useDashboard } from "@/lib/hooks/use-dashboard";
@@ -102,18 +103,6 @@ const STATUS_LABELS: Record<string, string> = {
   CANCELLED: "Cancelado",
 };
 
-function formatCurrency(value: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("es", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(value);
-  } catch {
-    return `${value.toFixed(2)} ${currency}`;
-  }
-}
-
 function formatDateTime(value: string | null, timezone: string): string {
   if (!value) return "—";
 
@@ -141,7 +130,11 @@ function EmptyWidget({ message }: { message: string }) {
 }
 
 export default function DashboardPage() {
-  const { restaurantId, loading: restaurantLoading } = useRestaurant();
+  const {
+    restaurantId,
+    currency: restaurantCurrency,
+    loading: restaurantLoading,
+  } = useRestaurant();
 
   const {
     summary,
@@ -176,7 +169,7 @@ export default function DashboardPage() {
     }
   }, [availableWidgets, newWidgetId]);
 
-  const currency = summary?.currency ?? "EUR";
+  const currency = summary?.currency ?? restaurantCurrency ?? null;
   const timezone = summary?.timezone ?? "UTC";
 
   function updateWidgets(widgets: DashboardWidget[]) {
@@ -740,7 +733,7 @@ export default function DashboardPage() {
 
       <footer className="flex flex-col gap-1 border-t border-border pt-4 text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <span>
-          Moneda: {currency} · Zona horaria: {timezone}
+          Moneda: {currency ?? "Sin configurar"} · Zona horaria: {timezone}
         </span>
 
         <span>

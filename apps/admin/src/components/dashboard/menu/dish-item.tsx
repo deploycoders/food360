@@ -2,6 +2,8 @@
 
 import { motion } from "motion/react";
 import { Clock, Edit3, Trash2, Box, Utensils } from "lucide-react";
+import { formatCurrency } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import type { Dish } from "@/types/menu";
 
 interface DishListItemProps {
@@ -24,6 +26,7 @@ export function DishListItem({
   canDelete,
   canManageAvailability,
 }: DishListItemProps) {
+  const { currency } = useRestaurant();
   return (
     <motion.div
       layout
@@ -80,7 +83,7 @@ export function DishListItem({
       {/* Precio */}
       <div className="hidden text-right sm:block">
         <span className="font-mono text-sm font-bold">
-          ${dish.price.toFixed(2)}
+          {formatCurrency(dish.price, currency)}
         </span>
       </div>
 

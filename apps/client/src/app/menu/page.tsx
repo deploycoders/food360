@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { ArrowLeft, FilePenLine } from "lucide-react";
 import { gsap } from "gsap";
 import type { PublicRestaurant } from "@food360/types";
 
@@ -16,6 +19,7 @@ import type { CategoryInfo, MenuCategory, MenuItem } from "@/types";
 import { getPublicMenu } from "@/services/public-menu.service";
 import { getPublicRestaurant } from "@/services/public-restaurant.service";
 
+import { useOrderEdit } from "@/context/OrderEditContext";
 import { useSession } from "@/context/SessionContext";
 import { useTenant } from "@/context/TenantContext";
 
@@ -29,6 +33,21 @@ import PopularPicksGrid from "@/components/menu/popular-picks-grid";
 import DirectionsModal from "@/components/shared/directions-modal";
 import MenuCategoryCarousel from "@/components/menu/menu-category-carrousel";
 
+function EditOrderQueryWatcher() {
+  const searchParams = useSearchParams();
+  const { setActiveCatalogEditOrderCode } = useOrderEdit();
+  const editOrderCode = searchParams.get("editOrder")?.trim() || null;
+
+  useEffect(() => {
+    setActiveCatalogEditOrderCode(editOrderCode);
+    return () => {
+      setActiveCatalogEditOrderCode(null);
+    };
+  }, [editOrderCode, setActiveCatalogEditOrderCode]);
+
+  return null;
+}
+
 export default function MenuPage({
   initialSlug,
   restaurant: boundRestaurant,
@@ -37,6 +56,7 @@ export default function MenuPage({
   restaurant?: PublicRestaurant;
 } = {}) {
   const { customerData, setCustomerData } = useSession();
+  const { draft, isCatalogEditActive } = useOrderEdit();
   const { setTenant, setDemoTenant } = useTenant();
 
   const [categories, setCategories] = useState<CategoryInfo[]>([]);
@@ -74,6 +94,7 @@ export default function MenuPage({
         restaurantPublicId: boundRestaurant.publicId,
         slug: boundRestaurant.slug,
         name: boundRestaurant.name,
+        currency: boundRestaurant.currency ?? null,
       });
 
       return;
@@ -176,6 +197,7 @@ export default function MenuPage({
           restaurantPublicId: restaurantResult.restaurant.publicId,
           slug: restaurantResult.restaurant.slug,
           name: restaurantResult.restaurant.name,
+          currency: restaurantResult.restaurant.currency ?? null,
         });
 
         const nextCategories: CategoryInfo[] = menu.categories.map(
@@ -331,6 +353,10 @@ export default function MenuPage({
       ref={pageRef}
       className="min-h-screen w-full bg-(--color-bg-base) text-(--color-text-body)"
     >
+      <Suspense fallback={null}>
+        <EditOrderQueryWatcher />
+      </Suspense>
+
       <MenuTopHeader
         brandName={menuRestaurantName}
         brandSubtitle="COCINA · PIDE · DISFRUTA"
@@ -338,6 +364,34 @@ export default function MenuPage({
         onSearchChange={setSearchQuery}
         onOpenCustomerModal={() => setIsCustomerModalOpen(true)}
       />
+
+      {isCatalogEditActive && draft && (
+        <div className="border-b border-(--color-accent-terracotta)/25 bg-(--color-bg-surface) px-4 py-3 md:px-8 lg:px-10">
+          <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--color-accent-terracotta)/15 text-(--color-accent-terracotta)">
+                <FilePenLine size={16} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-(--color-text-primary)">
+                  Agregando productos a {draft.publicOrderCode}
+                </p>
+                <p className="truncate text-[11px] text-(--color-text-muted)">
+                  Tu pedido original no cambia hasta que envíes la solicitud de modificación.
+                </p>
+              </div>
+            </div>
+
+            <Link
+              href={`${draft.returnPath}?edit=1`}
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-(--color-border) bg-(--color-bg-base) px-3.5 text-xs font-semibold text-(--color-text-primary) transition-colors hover:border-(--color-accent-terracotta)"
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              Volver a tu modificación
+            </Link>
+          </div>
+        </div>
+      )}
 
       {isLoadingPublicMenu ? (
         <div className="flex min-h-64 items-center justify-center">

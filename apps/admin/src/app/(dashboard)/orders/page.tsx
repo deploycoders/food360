@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { hasPermission, type AppRole } from "@food360/types";
@@ -19,12 +19,16 @@ import { ordersService } from "@/services/orders.service";
 import { getActiveProducts } from "@/services/product.service";
 import { mapApiOrder, mapApiOrders } from "@/lib/orders/order-adapter";
 import { useOrdersRealtime } from "@/lib/hooks/use-orders-realtime";
+import {
+  ORDER_FOCUS_EVENT,
+  type OrderFocusTarget,
+} from "@/lib/hooks/use-notifications";
 import { useRestaurant } from "@/context/RestaurantContext";
 
 import type { Product } from "@/types/menu";
 import type { Order, OrderStatus } from "@/types/order";
 import type { ApiOrderStatus } from "@/types/order-api";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 
 const PAGE_SIZE = 10;
 
@@ -106,7 +110,7 @@ export default function OrdersPage() {
   const [selectedStatus, setSelectedStatus] = useState<OrderStatus>("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -116,9 +120,36 @@ export default function OrdersPage() {
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [savingOrderItemsId, setSavingOrderItemsId] = useState<string | null>(null);
   const [resolvingChangeRequestId, setResolvingChangeRequestId] = useState<string | null>(null);
-  const orderSelectionRef = useRef(0);
+  const [locatingOrderId, setLocatingOrderId] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
+  const [highlightedRequestId, setHighlightedRequestId] = useState<string | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
 
-  const { restaurantId, role } = useRestaurant();
+  const orderSelectionRef = useRef(0);
+  const ordersRef = useRef<Order[]>([]);
+  ordersRef.current = orders;
+  const filtersRef = useRef({
+    selectedView,
+    selectedStatus,
+    searchQuery,
+    startDate,
+    endDate,
+  });
+  filtersRef.current = {
+    selectedView,
+    selectedStatus,
+    searchQuery,
+    startDate,
+    endDate,
+  };
+  const productsLoadedCountRef = useRef(0);
+  productsLoadedCountRef.current = products.length;
+  const lastDirectFocusRef = useRef<{ key: string; timestamp: number } | null>(null);
+  const lastHandledSearchKeyRef = useRef<string>("");
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const { restaurantId, currency: restaurantCurrency, role } = useRestaurant();
 
   const canCreateOrders = role
     ? hasPermission(role as AppRole, "orders.create")
@@ -174,28 +205,235 @@ export default function OrdersPage() {
   }, [loadOrders]);
 
   useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearOrderQueryParams = useCallback(() => {
+    if (typeof window === "undefined") return;
+    lastHandledSearchKeyRef.current = "";
     const params = new URLSearchParams(window.location.search);
+    if (!params.has("orderId") && !params.has("requestId")) return;
+    params.delete("orderId");
+    params.delete("requestId");
+    const remaining = params.toString();
+    const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+    window.history.replaceState(window.history.state, "", cleanUrl);
+  }, []);
 
-    if (params.get("createOrder") !== "true") return;
+  const triggerHighlight = useCallback((orderId: string, requestId: string | null) => {
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    setHighlightedOrderId(orderId);
+    setHighlightedRequestId(requestId);
+    setFocusNonce((current) => current + 1);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedOrderId(null);
+    }, 2500);
+  }, []);
 
-    // Abrir el formulario de creación.
+  const revealOrderInList = useCallback((targetOrder: Order) => {
+    const currentFilters = filtersRef.current;
+    const targetView: OrdersView = HISTORY_STATUSES.includes(targetOrder.status)
+      ? "history"
+      : "active";
+
+    let nextQuery = currentFilters.searchQuery;
+    const normalizedQuery = currentFilters.searchQuery.trim().toLocaleLowerCase("es");
+    if (normalizedQuery) {
+      const matches =
+        targetOrder.code.toLocaleLowerCase("es").includes(normalizedQuery) ||
+        targetOrder.customerName.toLocaleLowerCase("es").includes(normalizedQuery) ||
+        (targetOrder.customerPhone ?? "").toLocaleLowerCase("es").includes(normalizedQuery) ||
+        targetOrder.items.some((item) =>
+          item.name.toLocaleLowerCase("es").includes(normalizedQuery),
+        );
+      if (!matches) nextQuery = "";
+    }
+
+    let nextStartDate = currentFilters.startDate;
+    let nextEndDate = currentFilters.endDate;
+    if (targetView === "history") {
+      const orderDate = getLocalDateKey(targetOrder.createdAt);
+      if (nextStartDate && orderDate < nextStartDate) nextStartDate = "";
+      if (nextEndDate && orderDate > nextEndDate) nextEndDate = "";
+    }
+
+    const nextStatus =
+      currentFilters.selectedStatus !== "all" &&
+      currentFilters.selectedStatus !== targetOrder.status
+        ? "all"
+        : currentFilters.selectedStatus;
+
+    if (currentFilters.selectedView !== targetView) setSelectedView(targetView);
+    if (nextStatus !== currentFilters.selectedStatus) setSelectedStatus(nextStatus);
+    if (nextQuery !== currentFilters.searchQuery) setSearchQuery(nextQuery);
+    if (nextStartDate !== currentFilters.startDate) setStartDate(nextStartDate);
+    if (nextEndDate !== currentFilters.endDate) setEndDate(nextEndDate);
+
+    const baseList = ordersRef.current.some((item) => item.id === targetOrder.id)
+      ? ordersRef.current.map((item) => (item.id === targetOrder.id ? targetOrder : item))
+      : [targetOrder, ...ordersRef.current];
+
+    const q = nextQuery.trim().toLocaleLowerCase("es");
+    const matching = baseList.filter((order) => {
+      const inView =
+        targetView === "active"
+          ? ACTIVE_STATUSES.includes(order.status)
+          : HISTORY_STATUSES.includes(order.status);
+      if (!inView) return false;
+      if (nextStatus !== "all" && order.status !== nextStatus) return false;
+      if (q) {
+        const ok =
+          order.code.toLocaleLowerCase("es").includes(q) ||
+          order.customerName.toLocaleLowerCase("es").includes(q) ||
+          (order.customerPhone ?? "").toLocaleLowerCase("es").includes(q) ||
+          order.items.some((item) => item.name.toLocaleLowerCase("es").includes(q));
+        if (!ok) return false;
+      }
+      if (targetView === "history") {
+        const d = getLocalDateKey(order.createdAt);
+        if ((nextStartDate && d < nextStartDate) || (nextEndDate && d > nextEndDate)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    matching.sort((a, b) => {
+      if (targetView === "history") {
+        return getCreatedAtTimestamp(b) - getCreatedAtTimestamp(a);
+      }
+      const diff =
+        (ACTIVE_STATUS_PRIORITY[a.status] ?? 99) -
+        (ACTIVE_STATUS_PRIORITY[b.status] ?? 99);
+      return diff !== 0 ? diff : getCreatedAtTimestamp(a) - getCreatedAtTimestamp(b);
+    });
+
+    const foundIndex = matching.findIndex((item) => item.id === targetOrder.id);
+    if (foundIndex >= 0) {
+      setCurrentPage(Math.floor(foundIndex / PAGE_SIZE) + 1);
+    }
+  }, []);
+
+  const openOrderFromNotification = useCallback(
+    async (requestedOrderId: string, requestedChangeId: string | null) => {
+      const selection = ++orderSelectionRef.current;
+      setLocationError(null);
+      setLocatingOrderId(requestedOrderId);
+
+      const cachedOrder = ordersRef.current.find(
+        (item) => item.id === requestedOrderId,
+      );
+      if (cachedOrder) {
+        setActiveOrder(cachedOrder);
+        revealOrderInList(cachedOrder);
+        triggerHighlight(cachedOrder.id, requestedChangeId);
+      }
+
+      try {
+        const apiOrder = await ordersService.getOrderById(requestedOrderId);
+        if (selection !== orderSelectionRef.current) return;
+
+        const freshOrder = mapApiOrder(apiOrder);
+        setOrders((current) => {
+          const exists = current.some((item) => item.id === freshOrder.id);
+          return exists
+            ? current.map((item) => (item.id === freshOrder.id ? freshOrder : item))
+            : [freshOrder, ...current];
+        });
+        setActiveOrder(freshOrder);
+        revealOrderInList(freshOrder);
+        if (
+          ["pending", "confirmed"].includes(freshOrder.status) &&
+          productsLoadedCountRef.current === 0
+        ) {
+          void loadProducts();
+        }
+        triggerHighlight(freshOrder.id, requestedChangeId);
+      } catch (error) {
+        if (selection !== orderSelectionRef.current) return;
+        if (!cachedOrder) {
+          setActiveOrder(null);
+        }
+        const rawMessage = error instanceof Error ? error.message.trim() : "";
+        const friendlyMessage =
+          !rawMessage || /no encontrado|not found|inválido|invalid|404/i.test(rawMessage)
+            ? "El pedido vinculado a esta notificación ya no existe o no está disponible."
+            : rawMessage;
+        setLocationError(friendlyMessage);
+        toast.error(friendlyMessage);
+        clearOrderQueryParams();
+      } finally {
+        if (selection === orderSelectionRef.current) {
+          setLocatingOrderId(null);
+        }
+      }
+    },
+    [revealOrderInList, triggerHighlight, clearOrderQueryParams, loadProducts],
+  );
+
+  useEffect(() => {
+    const handleOrderFocus = (event: Event) => {
+      const detail = (event as CustomEvent<OrderFocusTarget>).detail;
+      if (!detail?.orderId) return;
+      const key = `${detail.orderId}:${detail.requestId ?? ""}`;
+      lastDirectFocusRef.current = { key, timestamp: Date.now() };
+      lastHandledSearchKeyRef.current = key;
+      void openOrderFromNotification(detail.orderId, detail.requestId);
+    };
+
+    window.addEventListener(ORDER_FOCUS_EVENT, handleOrderFocus);
+    return () => {
+      window.removeEventListener(ORDER_FOCUS_EVENT, handleOrderFocus);
+    };
+  }, [openOrderFromNotification]);
+
+  const shouldCreateOrderParam = searchParams.get("createOrder") === "true";
+  const tableIdParam = searchParams.get("tableId");
+  const orderIdParam = searchParams.get("orderId")?.trim() ?? "";
+  const requestIdParam = searchParams.get("requestId")?.trim() || null;
+
+  useEffect(() => {
+    if (!shouldCreateOrderParam) return;
     setCreateOrderOpen(true);
-    setInitialTableId(params.get("tableId"));
+    setInitialTableId(tableIdParam);
 
-    // Eliminar el parámetro para evitar que vuelva a abrirse
-    // al recargar la página.
-    params.delete("createOrder");
-    params.delete("tableId");
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      params.delete("createOrder");
+      params.delete("tableId");
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", cleanUrl);
+    }
+  }, [shouldCreateOrderParam, tableIdParam]);
 
-    // Conservar cualquier otro parámetro que pudiera existir.
-    const remainingParams = params.toString();
+  useEffect(() => {
+    if (!orderIdParam) {
+      lastHandledSearchKeyRef.current = "";
+      return;
+    }
 
-    const cleanUrl = `${window.location.pathname}${
-      remainingParams ? `?${remainingParams}` : ""
-    }${window.location.hash}`;
+    const key = `${orderIdParam}:${requestIdParam ?? ""}`;
+    const recentDirect = lastDirectFocusRef.current;
+    if (
+      recentDirect &&
+      recentDirect.key === key &&
+      Date.now() - recentDirect.timestamp < 800
+    ) {
+      lastHandledSearchKeyRef.current = key;
+      return;
+    }
 
-    router.replace(cleanUrl, { scroll: false });
-  }, [router]);
+    if (lastHandledSearchKeyRef.current === key) return;
+    lastHandledSearchKeyRef.current = key;
+    void openOrderFromNotification(orderIdParam, requestIdParam);
+  }, [orderIdParam, requestIdParam, openOrderFromNotification]);
 
   useEffect(() => {
     if (createOrderOpen) {
@@ -462,6 +700,7 @@ export default function OrdersPage() {
       "Origen",
       "Estado",
       "Cantidad de productos",
+      "Moneda",
       "Total",
     ];
 
@@ -473,6 +712,7 @@ export default function OrdersPage() {
       order.type,
       getStatusLabel(order.status),
       order.items.reduce((sum, item) => sum + item.qty, 0),
+      order.currencySnapshot ?? (restaurantCurrency ? `${restaurantCurrency} (ref)` : ""),
       order.total.toFixed(2),
     ]);
 
@@ -509,7 +749,7 @@ export default function OrdersPage() {
     URL.revokeObjectURL(url);
 
     toast.success("Exportación de pedidos completada.");
-  }, [filteredOrders, selectedView, startDate, endDate]);
+  }, [filteredOrders, selectedView, startDate, endDate, restaurantCurrency]);
 
   return (
     <div className="min-w-0 space-y-5">
@@ -561,10 +801,49 @@ export default function OrdersPage() {
         </div>
       )}
 
+      {locatingOrderId && activeOrder?.id !== locatingOrderId && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2.5 rounded-xl border border-accent/25 bg-accent/10 px-4 py-3 text-xs font-medium text-foreground"
+        >
+          <LoaderCircle
+            className="h-4 w-4 shrink-0 animate-spin text-accent"
+            aria-hidden="true"
+          />
+          <span>Localizando el pedido vinculado a la notificación…</span>
+        </div>
+      )}
+
+      {locationError && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-foreground">
+              Pedido no disponible
+            </p>
+            <p className="mt-1 break-words text-xs text-muted-foreground">
+              {locationError}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLocationError(null)}
+            className="min-h-9 shrink-0 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            Cerrar aviso
+          </button>
+        </div>
+      )}
+
       <OrdersTable
         orders={paginatedOrders}
         onSelectOrder={handleSelectOrder}
         loading={loading}
+        highlightedOrderId={highlightedOrderId}
+        highlightNonce={focusNonce}
       />
 
       {!loading && filteredOrders.length > 0 && (
@@ -621,7 +900,10 @@ export default function OrdersPage() {
         order={activeOrder}
         onClose={() => {
           orderSelectionRef.current += 1;
+          setLocatingOrderId(null);
           setActiveOrder(null);
+          setHighlightedRequestId(null);
+          clearOrderQueryParams();
         }}
         onUpdateStatus={handleUpdateStatus}
         updating={updatingOrderId === activeOrder?.id}
@@ -631,6 +913,8 @@ export default function OrdersPage() {
         onUpdateItems={handleUpdateItems}
         onResolveChangeRequest={handleResolveChangeRequest}
         resolvingChangeRequestId={resolvingChangeRequestId}
+        highlightedRequestId={highlightedRequestId}
+        focusNonce={focusNonce}
       />
 
       <CreateOrderModal

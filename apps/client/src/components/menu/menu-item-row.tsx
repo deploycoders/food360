@@ -5,6 +5,7 @@ import Image from "next/image";
 import type { MenuItem } from "@/types";
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface MenuItemRowProps {
   item: MenuItem;
@@ -13,6 +14,7 @@ interface MenuItemRowProps {
 
 export default function MenuItemRow({ item, onSelectItem }: MenuItemRowProps) {
   const { addItem, getItemQuantity } = useCart();
+  const { currency } = useTenant();
   const quantity = getItemQuantity(item.id);
 
   const handleQuickAdd = (e: MouseEvent<HTMLButtonElement>) => {
@@ -33,7 +35,7 @@ export default function MenuItemRow({ item, onSelectItem }: MenuItemRowProps) {
         </h4>
 
         <p className="mt-1 mb-1.5 text-sm font-bold text-(--color-text-title)">
-          {formatCurrency(item.price)}
+          {formatCurrency(item.price, currency)}
         </p>
 
         {item.tags && item.tags.length > 0 && (

@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { Router, type Request, type Response } from "express";
-import { hasPermission } from "@food360/types";
+import { hasPermission, normalizeCurrencyCode } from "@food360/types";
 import { supabaseAdmin } from "@food360/database";
 import { randomUUID } from "node:crypto";
 import {
@@ -677,25 +677,38 @@ configurationRouter.get("/", async (req, res) => {
   try {
     const supabase = getSupabaseForRequest(req);
 
-    const { data, error } = await supabase
-      .from("restaurants")
-      .select(
-        [
-          "id",
-          "name",
-          "slug",
-          "legal_name",
-          "phone",
-          "email",
-          "address",
-          "currency",
-          "timezone",
-          "tax_rate",
-          "logo_url",
-        ].join(", "),
-      )
-      .eq("id", req.restaurantId)
-      .maybeSingle();
+    const [restaurantResult, productsCountResult, activeOrdersCountResult] =
+      await Promise.all([
+        supabase
+          .from("restaurants")
+          .select(
+            [
+              "id",
+              "name",
+              "slug",
+              "legal_name",
+              "phone",
+              "email",
+              "address",
+              "currency",
+              "timezone",
+              "logo_url",
+            ].join(", "),
+          )
+          .eq("id", req.restaurantId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("products")
+          .select("id", { count: "exact", head: true })
+          .eq("restaurant_id", req.restaurantId),
+        supabaseAdmin
+          .from("orders")
+          .select("id", { count: "exact", head: true })
+          .eq("restaurant_id", req.restaurantId)
+          .in("status", ["PENDING", "CONFIRMED", "IN_PROGRESS", "READY", "SERVED"]),
+      ]);
+
+    const { data, error } = restaurantResult;
 
     if (error) {
       console.error("Error consultando configuración:", error);
@@ -717,7 +730,11 @@ configurationRouter.get("/", async (req, res) => {
 
     return res.json({
       success: true,
-      data,
+      data: {
+        ...(data as unknown as Record<string, unknown>),
+        products_count: productsCountResult.error ? 0 : (productsCountResult.count ?? 0),
+        active_orders_count: activeOrdersCountResult.error ? 0 : (activeOrdersCountResult.count ?? 0),
+      },
     });
   } catch (error) {
     console.error("Error en GET /configuration:", error);
@@ -762,7 +779,6 @@ configurationRouter.patch("/", async (req, res) => {
       "address",
       "currency",
       "timezone",
-      "tax_rate",
     ];
 
     const receivedFields = Object.keys(body);
@@ -826,18 +842,19 @@ configurationRouter.patch("/", async (req, res) => {
     }
 
     if ("currency" in body) {
-      if (
-        typeof body.currency !== "string" ||
-        !/^[A-Za-z]{3}$/.test(body.currency)
-      ) {
+      const normalizedCurrency =
+        typeof body.currency === "string"
+          ? normalizeCurrencyCode(body.currency)
+          : null;
+      if (!normalizedCurrency) {
         return sendError(
           res,
           400,
-          "La moneda debe ser un código de tres letras, como EUR o USD",
+          "La moneda debe ser un código ISO 4217 de tres letras, como VES, USD o EUR",
         );
       }
 
-      updates.currency = body.currency.toUpperCase();
+      updates.currency = normalizedCurrency;
     }
 
     if ("timezone" in body) {
@@ -849,26 +866,6 @@ configurationRouter.patch("/", async (req, res) => {
       }
 
       updates.timezone = body.timezone;
-    }
-
-    if ("tax_rate" in body) {
-      const value = body.tax_rate;
-
-      if (
-        value !== null &&
-        (typeof value !== "number" ||
-          !Number.isFinite(value) ||
-          value < 0 ||
-          value > 100)
-      ) {
-        return sendError(
-          res,
-          400,
-          "La tasa de impuestos debe estar entre 0 y 100",
-        );
-      }
-
-      updates.tax_rate = value;
     }
 
     const supabase = getSupabaseForRequest(req);
@@ -888,7 +885,6 @@ configurationRouter.patch("/", async (req, res) => {
           "address",
           "currency",
           "timezone",
-          "tax_rate",
           "logo_url",
         ].join(", "),
       )

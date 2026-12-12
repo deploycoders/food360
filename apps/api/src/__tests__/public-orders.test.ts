@@ -6,6 +6,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY =
 import { describe, it, expect, beforeEach, jest } from "@jest/globals";
 import supertest from "supertest";
 import { publicOrderDb } from "../lib/public-order.js";
+import { notificationsDb } from "../lib/notifications.service.js";
 import { orderRateLimiter } from "../routes/public-orders.routes.js";
 import { createServer } from "../server.js";
 
@@ -30,8 +31,13 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
     jest.spyOn(publicOrderDb, "getPublicOrderCode").mockResolvedValue({
       data: {
         public_order_code: "F360-000128",
+        currency_snapshot: null,
         order_items: [{ product_id: VALID_PRODUCT_ID, product_name: "Producto", quantity: 1, unit_price: 12 }],
       }, error: null,
+    } as never);
+    jest.spyOn(notificationsDb, "claimEvents").mockResolvedValue({
+      data: [],
+      error: null,
     } as never);
   });
 
@@ -723,6 +729,7 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
         table_number: 3,
         status: "PENDING",
         total_amount: 49.0,
+        currency_snapshot: null,
         item_count: 4,
         scheduled_for: null,
       },
@@ -758,6 +765,7 @@ describe("Public Orders API (POST /api/v1/public/orders)", () => {
         table_number: 3,
         status: "PENDING",
         total_amount: 49.0,
+        currency_snapshot: null,
         item_count: 4,
         scheduled_for: null,
       },

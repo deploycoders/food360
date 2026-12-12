@@ -5,7 +5,6 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import {
-  Bell,
   ChevronDown,
   User,
   Settings,
@@ -16,6 +15,7 @@ import {
 import type { User as SupabaseUser } from "@supabase/supabase-js";
 
 import { ThemeToggle } from "@food360/theme";
+import { NotificationsBell } from "@/components/dashboard/notifications-bell";
 import { createClient } from "@/lib/supabase/client";
 import { useLogout } from "@/lib/hooks/use-logout";
 import {
@@ -34,6 +34,8 @@ const ROUTE_MAP: Record<string, { title: string; category?: string }> = {
     category: "Gestión de Menú",
   },
   "/team": { title: "Personal & Equipo", category: "Administración" },
+  "/tables": { title: "Mesas & QR", category: "Operación" },
+  "/notifications": { title: "Notificaciones", category: "Principal" },
   "/settings": { title: "Configuración", category: "Administración" },
   "/profile": { title: "Mi Perfil", category: "Cuenta" },
   "/kds": { title: "Pantalla KDS", category: "Cocina" },
@@ -229,14 +231,7 @@ export function Header({ isSidebarOpen, onToggleSidebar }: HeaderProps) {
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         <ThemeToggle />
 
-        <button
-          type="button"
-          className="relative rounded-xl border border-transparent p-2 text-muted-foreground transition-all duration-200 hover:border-border hover:bg-muted hover:text-foreground active:scale-95"
-          title="Notificaciones"
-          aria-label="Notificaciones"
-        >
-          <Bell className="h-4 w-4" />
-        </button>
+        <NotificationsBell />
 
         <div className="mx-1 hidden h-4 w-px bg-border sm:block" />
 

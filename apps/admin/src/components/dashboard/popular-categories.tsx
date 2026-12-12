@@ -1,21 +1,10 @@
+import { formatCurrency } from "@food360/types";
 import type { DashboardPopularItem } from "@/types/dashboard";
 
 interface PopularCategoriesProps {
   products: DashboardPopularItem[];
   categories: DashboardPopularItem[];
-  currency: string;
-}
-
-function formatCurrency(value: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("es", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(value);
-  } catch {
-    return `${value.toFixed(2)} ${currency}`;
-  }
+  currency: string | null;
 }
 
 export function PopularCategories({ products, categories, currency }: PopularCategoriesProps) {

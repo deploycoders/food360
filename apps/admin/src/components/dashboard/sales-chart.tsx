@@ -1,20 +1,9 @@
+import { formatCurrency } from "@food360/types";
 import type { DashboardSalesPoint } from "@/types/dashboard";
 
 interface SalesChartProps {
   points: DashboardSalesPoint[];
-  currency: string;
-}
-
-function formatCurrency(value: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("es", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(value);
-  } catch {
-    return `${value.toFixed(2)} ${currency}`;
-  }
+  currency: string | null;
 }
 
 export function SalesChart({ points, currency }: SalesChartProps) {

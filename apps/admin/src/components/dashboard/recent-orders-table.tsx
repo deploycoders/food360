@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { Clock } from "lucide-react";
+import { formatCurrency } from "@food360/types";
 import type { DashboardRecentOrder } from "@/types/dashboard";
 
 interface RecentOrdersTableProps {
   orders: DashboardRecentOrder[];
-  currency: string;
+  currency: string | null;
   timezone: string;
 }
 
@@ -17,16 +18,6 @@ const STATUS_LABELS: Record<string, string> = {
   COMPLETED: "Completada",
   CANCELLED: "Cancelada",
 };
-
-function formatCurrency(value: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("es", { style: "currency", currency }).format(
-      value,
-    );
-  } catch {
-    return `${value.toFixed(2)} ${currency}`;
-  }
-}
 
 function formatDate(value: string | null, timezone: string): string {
   if (!value) return "—";
@@ -119,7 +110,10 @@ export function RecentOrdersTable({
                     </span>
                   </td>
                   <td className="whitespace-nowrap px-3 py-3 font-medium text-foreground">
-                    {formatCurrency(order.totalAmount, currency)}
+                    {formatCurrency(
+                      order.totalAmount,
+                      order.currencySnapshot ?? currency,
+                    )}
                   </td>
                   <td className="px-3 py-3">
                     <span

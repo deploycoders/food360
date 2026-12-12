@@ -5,9 +5,13 @@ export interface BusinessProfile {
   email: string;
   address: string;
   currency: string;
-  taxRate: number;
   timezone: string;
   logoUrl?: string;
+}
+
+export interface ConfigurationImpactSummary {
+  productsCount: number;
+  activeOrdersCount: number;
 }
 
 export interface DaySchedule {

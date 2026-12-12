@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { supabaseAdmin } from "@food360/database";
-import { hasPermission } from "@food360/types";
+import { hasPermission, normalizeCurrencyCode } from "@food360/types";
 
 export const dashboardRouter: Router = Router();
 
@@ -56,6 +56,7 @@ interface DbOrder {
   origin: string;
   status: string | null;
   total_amount: number | string;
+  currency_snapshot?: string | null;
   created_at: string | null;
   order_items?: DbOrderItem[] | null;
 }
@@ -232,9 +233,7 @@ dashboardRouter.get("/summary", async (req: Request, res: Response) => {
 
       supabaseAdmin
         .from("orders")
-        .select(
-          "id, customer_id, table_id, origin, status, total_amount, created_at",
-        )
+        .select("*")
         .eq("restaurant_id", restaurantId)
         .order("created_at", { ascending: false })
         .limit(8),
@@ -270,7 +269,7 @@ dashboardRouter.get("/summary", async (req: Request, res: Response) => {
     if (failedQuery) throw failedQuery;
 
     const timezone = safeTimezone(restaurantResult.data?.timezone);
-    const currency = restaurantResult.data?.currency || "EUR";
+    const currency = normalizeCurrencyCode(restaurantResult.data?.currency);
 
     const orders = (ordersResult.data ?? []) as unknown as DbOrder[];
     const recentOrders = (recentOrdersResult.data ??
@@ -528,6 +527,7 @@ dashboardRouter.get("/summary", async (req: Request, res: Response) => {
           origin: order.origin,
           status: normalizedStatus(order.status),
           totalAmount: toNumber(order.total_amount),
+          currencySnapshot: normalizeCurrencyCode(order.currency_snapshot),
           createdAt: order.created_at,
         })),
       },

@@ -3,6 +3,7 @@
 import type { CartItem as CartItemType } from "@/types";
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface CartItemProps {
   item: CartItemType;
@@ -10,6 +11,7 @@ interface CartItemProps {
 
 export default function CartItemCard({ item }: CartItemProps) {
   const { updateQuantity, removeItem } = useCart();
+  const { currency } = useTenant();
 
   const subtotal = item.menuItem.price * item.quantity;
 
@@ -80,7 +82,7 @@ export default function CartItemCard({ item }: CartItemProps) {
 
           {/* Subtotal */}
           <span className="shrink-0 text-sm font-bold tabular-nums text-(--color-primary)">
-            {formatCurrency(subtotal)}
+            {formatCurrency(subtotal, currency)}
           </span>
         </div>
       </div>

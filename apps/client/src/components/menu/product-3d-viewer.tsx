@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 interface Product3DViewerProps {
   modelUrl: string;
   productName: string;
+  posterUrl?: string;
+  iosModelUrl?: string;
 }
 
 interface ModelViewerElement extends HTMLElement {
@@ -18,12 +20,25 @@ interface ModelViewerElement extends HTMLElement {
 export default function Product3DViewer({
   modelUrl,
   productName,
+  posterUrl,
+  iosModelUrl,
 }: Product3DViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<ModelViewerElement | null>(null);
+  const productNameRef = useRef(productName);
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [arFeedback, setArFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    productNameRef.current = productName;
+    if (viewerRef.current) {
+      viewerRef.current.setAttribute("alt", `Modelo 3D de ${productName}`);
+    }
+  }, [productName]);
 
   useEffect(() => {
     let isMounted = true;
@@ -31,6 +46,10 @@ export default function Product3DViewer({
 
     const loadViewer = async () => {
       try {
+        setStatus("loading");
+        setLoadProgress(0);
+        setArFeedback(null);
+
         await import("@google/model-viewer");
 
         if (!isMounted || !containerRef.current) return;
@@ -40,67 +59,77 @@ export default function Product3DViewer({
         ) as ModelViewerElement;
 
         viewer = modelViewer;
+        viewerRef.current = modelViewer;
 
-        // Modelo
+        // Modelo y recursos
         modelViewer.setAttribute("src", modelUrl);
-        modelViewer.setAttribute("alt", `Modelo 3D de ${productName}`);
+        modelViewer.setAttribute("alt", `Modelo 3D de ${productNameRef.current}`);
+        if (iosModelUrl?.trim()) {
+          modelViewer.setAttribute("ios-src", iosModelUrl.trim());
+        }
+        if (posterUrl?.trim()) {
+          modelViewer.setAttribute("poster", posterUrl.trim());
+        }
 
-        // Visualización 3D
+        // Visualización 3D e interacción táctil móvil
         modelViewer.setAttribute("camera-controls", "");
+        modelViewer.setAttribute("touch-action", "pan-y");
         modelViewer.setAttribute("auto-rotate", "");
         modelViewer.setAttribute("rotation-per-second", "20deg");
         modelViewer.setAttribute("interaction-prompt", "auto");
 
-        // Apariencia
+        // Apariencia y carga
         modelViewer.setAttribute("shadow-intensity", "1");
         modelViewer.setAttribute("exposure", "1");
         modelViewer.setAttribute("loading", "eager");
+        modelViewer.setAttribute("reveal", "auto");
 
         // Realidad aumentada
         modelViewer.setAttribute("ar", "");
         modelViewer.setAttribute("ar-modes", "webxr scene-viewer quick-look");
-
-        // Mantener la escala original y bloquear el redimensionamiento.
         modelViewer.setAttribute("ar-scale", "fixed");
-
-        // Permitir colocación sobre superficies horizontales.
         modelViewer.setAttribute("ar-placement", "floor");
+        modelViewer.setAttribute("ar-usdz-max-texture-size", "1024");
 
-        // Carga del modelo
-        modelViewer.addEventListener(
-          "load",
-          () => {
-            if (!isMounted) return;
+        // Eventos del ciclo de carga y AR
+        const handleProgress = (event: Event) => {
+          if (!isMounted) return;
+          const detail = (event as CustomEvent<{ totalProgress?: number }>)
+            .detail;
+          if (typeof detail?.totalProgress === "number") {
+            setLoadProgress(Math.round(detail.totalProgress * 100));
+          }
+        };
 
-            try {
-              const dimensions = modelViewer.getDimensions();
+        const handleLoad = () => {
+          if (!isMounted) return;
+          setLoadProgress(100);
+          setStatus("ready");
+        };
 
-              console.log("[Food360 3D] Dimensiones originales del GLB:", {
-                x: `${(dimensions.x * 100).toFixed(1)} cm`,
-                y: `${(dimensions.y * 100).toFixed(1)} cm`,
-                z: `${(dimensions.z * 100).toFixed(1)} cm`,
-              });
-            } catch (error) {
-              console.warn(
-                "[Food360 3D] No se pudieron consultar las dimensiones:",
-                error,
-              );
-            }
+        const handleError = () => {
+          if (!isMounted) return;
+          setStatus("error");
+        };
 
-            setStatus("ready");
-          },
-          { once: true },
-        );
+        const handleArStatus = (event: Event) => {
+          if (!isMounted) return;
+          const detail = (event as CustomEvent<{ status?: string }>).detail;
+          if (detail?.status === "failed") {
+            setArFeedback(
+              "No se pudo abrir AR en este dispositivo. Puedes seguir explorando el modelo 3D aquí.",
+            );
+          } else if (detail?.status === "session-started") {
+            setArFeedback(null);
+          }
+        };
 
-        modelViewer.addEventListener(
-          "error",
-          () => {
-            if (isMounted) setStatus("error");
-          },
-          { once: true },
-        );
+        modelViewer.addEventListener("progress", handleProgress);
+        modelViewer.addEventListener("load", handleLoad);
+        modelViewer.addEventListener("error", handleError);
+        modelViewer.addEventListener("ar-status", handleArStatus);
 
-        // Botón de realidad aumentada
+        // Botón de realidad aumentada (alineado a la izquierda para no solaparse con "Ver fotografía")
         const arButton = document.createElement("button");
 
         arButton.setAttribute("slot", "ar-button");
@@ -110,18 +139,19 @@ export default function Product3DViewer({
         Object.assign(arButton.style, {
           position: "absolute",
           bottom: "16px",
-          left: "50%",
-          transform: "translateX(-50%)",
-          padding: "11px 18px",
+          left: "16px",
+          padding: "10px 16px",
           borderRadius: "9999px",
           border: "1px solid rgba(255,255,255,0.25)",
-          background: "rgba(0,0,0,0.7)",
+          background: "rgba(0,0,0,0.72)",
           color: "#ffffff",
-          fontSize: "12px",
+          fontSize: "11px",
           fontWeight: "600",
           backdropFilter: "blur(12px)",
+          WebkitBackdropFilter: "blur(12px)",
           cursor: "pointer",
           whiteSpace: "nowrap",
+          zIndex: "15",
         });
 
         modelViewer.appendChild(arButton);
@@ -131,6 +161,7 @@ export default function Product3DViewer({
           width: "100%",
           height: "100%",
           background: "transparent",
+          touchAction: "pan-y",
         });
 
         containerRef.current.replaceChildren(modelViewer);
@@ -141,22 +172,27 @@ export default function Product3DViewer({
       }
     };
 
-    loadViewer();
+    void loadViewer();
 
     return () => {
       isMounted = false;
+      if (viewerRef.current === viewer) {
+        viewerRef.current = null;
+      }
       viewer?.remove();
     };
-  }, [modelUrl, productName]);
+  }, [modelUrl, posterUrl, iosModelUrl]);
 
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="absolute inset-0" />
 
       {status === "loading" && (
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span className="text-xs text-(--color-text-muted)">
-            Cargando modelo 3D...
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <span className="rounded-full bg-black/55 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-sm">
+            {loadProgress > 0 && loadProgress < 100
+              ? `Cargando modelo 3D (${loadProgress}%)...`
+              : "Cargando modelo 3D..."}
           </span>
         </div>
       )}
@@ -165,6 +201,14 @@ export default function Product3DViewer({
         <div className="absolute inset-0 flex items-center justify-center px-6 text-center">
           <p className="text-sm text-(--color-text-muted)">
             No se pudo cargar el modelo 3D de este producto.
+          </p>
+        </div>
+      )}
+
+      {arFeedback && (
+        <div className="pointer-events-none absolute inset-x-4 top-14 z-20 flex justify-center">
+          <p className="rounded-xl bg-black/75 px-3 py-2 text-center text-[11px] font-medium text-white backdrop-blur-md">
+            {arFeedback}
           </p>
         </div>
       )}

@@ -11,6 +11,8 @@ import type { MenuItem } from "@/types";
 
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useOrderEdit } from "@/context/OrderEditContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface ItemDetailModalProps {
   item: MenuItem | null;
@@ -40,6 +42,12 @@ function ItemDetailContent({
   onClose: () => void;
 }) {
   const { addItem, updateQuantity, getItemQuantity } = useCart();
+  const {
+    isCatalogEditActive,
+    getDraftItemQuantity,
+    setCatalogItemQuantity,
+  } = useOrderEdit();
+  const { currency } = useTenant();
 
   const shouldReduceMotion = useReducedMotion();
 
@@ -47,7 +55,9 @@ function ItemDetailContent({
   const dialogRef = useRef<HTMLElement>(null);
   const onCloseRef = useRef(onClose);
 
-  const currentCartQuantity = getItemQuantity(item.id);
+  const currentCartQuantity = isCatalogEditActive
+    ? getDraftItemQuantity(item.id)
+    : getItemQuantity(item.id);
   const hasItemInCart = currentCartQuantity > 0;
   const isAvailable = item.available;
 
@@ -142,9 +152,15 @@ function ItemDetailContent({
     setQuantity((previous) => Math.min(MAX_QUANTITY, previous + 1));
   };
 
-  // Agregar o actualizar el producto en el carrito.
+  // Agregar o actualizar el producto en el carrito o borrador de modificación.
   const handleAddToCart = () => {
     if (!isAvailable) return;
+
+    if (isCatalogEditActive) {
+      setCatalogItemQuantity(item, quantity);
+      onClose();
+      return;
+    }
 
     const existingQuantity = getItemQuantity(item.id);
 
@@ -207,13 +223,17 @@ function ItemDetailContent({
         {/* Indicador visual de bottom sheet */}
         <div className="absolute left-1/2 top-2.5 z-20 h-1 w-10 -translate-x-1/2 rounded-full bg-white/70 sm:hidden" />
 
-        {/* Imagen principal */}
         {/* Imagen principal / Modelo 3D */}
-        <div className="group/image relative h-52 w-full shrink-0 overflow-hidden bg-(--color-bg-subtle) sm:h-64">
+        <div
+          className={`group/image relative w-full shrink-0 overflow-hidden bg-(--color-bg-subtle) transition-[height] duration-200 ${
+            show3D && has3DModel ? "h-72 sm:h-80" : "h-52 sm:h-64"
+          }`}
+        >
           {show3D && has3DModel ? (
             <Product3DViewer
               modelUrl={item.model3DUrl!}
               productName={item.name}
+              posterUrl={item.image || undefined}
             />
           ) : (
             <>
@@ -315,7 +335,7 @@ function ItemDetailContent({
                 animate={{ opacity: 1, y: 0 }}
                 className="mt-0.5 font-editorial-serif text-xl font-semibold tabular-nums text-(--color-text-primary)"
               >
-                {formatCurrency(item.price)}
+                {formatCurrency(item.price, currency)}
               </motion.p>
             </div>
           </div>
@@ -426,9 +446,13 @@ function ItemDetailContent({
                 <span className="block text-xs font-semibold">
                   {!isAvailable
                     ? "No disponible"
-                    : hasItemInCart
-                      ? "Actualizar pedido"
-                      : "Agregar al pedido"}
+                    : isCatalogEditActive
+                      ? hasItemInCart
+                        ? "Actualizar modificación"
+                        : "Agregar a la modificación"
+                      : hasItemInCart
+                        ? "Actualizar pedido"
+                        : "Agregar al pedido"}
                 </span>
 
                 {isAvailable && (
@@ -445,7 +469,7 @@ function ItemDetailContent({
               animate={{ opacity: 1, y: 0 }}
               className="shrink-0 font-editorial-serif text-xl font-semibold tabular-nums"
             >
-              {formatCurrency(totalPrice)}
+              {formatCurrency(totalPrice, currency)}
             </motion.span>
           </motion.button>
 
@@ -454,7 +478,9 @@ function ItemDetailContent({
               <Check size={12} className="text-(--color-text-subtle)" />
 
               <p className="text-[10px] text-(--color-text-subtle)">
-                El precio final se calcula al registrar tu pedido.
+                {isCatalogEditActive
+                  ? "Se incluirá en tu solicitud de modificación para revisión."
+                  : "El precio final se calcula al registrar tu pedido."}
               </p>
             </div>
           )}

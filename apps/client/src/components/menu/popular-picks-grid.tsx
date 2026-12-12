@@ -11,6 +11,7 @@ import "swiper/css/pagination";
 import type { MenuItem } from "@/types";
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface PopularPicksGridProps {
   dishes: MenuItem[];
@@ -34,6 +35,7 @@ export default function PopularPicksGrid({
   onViewAll,
 }: PopularPicksGridProps) {
   const { addItem, getItemQuantity } = useCart();
+  const { currency } = useTenant();
 
   if (!dishes.length) return null;
 
@@ -148,7 +150,7 @@ export default function PopularPicksGrid({
                   {/* Price and add button */}
                   <div className="flex items-center justify-between border-t border-(--color-border-subtle) pt-1.5">
                     <span className="font-sans text-sm font-bold text-(--color-text-primary)">
-                      {formatCurrency(dish.price)}
+                      {formatCurrency(dish.price, currency)}
                     </span>
 
                     <button

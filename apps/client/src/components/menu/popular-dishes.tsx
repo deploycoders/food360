@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import Image from 'next/image';
 import { MenuItem } from '@/types';
 import { formatCurrency } from '@/lib/formatters';
+import { useTenant } from '@/context/TenantContext';
 
 interface PopularDishesProps {
   dishes: MenuItem[];
@@ -11,6 +12,7 @@ interface PopularDishesProps {
 }
 
 export default function PopularDishes({ dishes, onSelectItem }: PopularDishesProps) {
+  const { currency } = useTenant();
   const containerRef = useRef<HTMLDivElement>(null);
 
   const scroll = (direction: 'left' | 'right') => {
@@ -91,7 +93,7 @@ export default function PopularDishes({ dishes, onSelectItem }: PopularDishesPro
                   {dish.name}
                 </p>
                 <p className="text-xs font-bold text-amber-200 mt-0.5 font-mono">
-                  {formatCurrency(dish.price)}
+                  {formatCurrency(dish.price, currency)}
                 </p>
               </div>
             </div>

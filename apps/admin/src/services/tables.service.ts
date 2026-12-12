@@ -28,6 +28,7 @@ interface ApiTable {
       status: string;
       origin: string;
       total_amount: number | string;
+      currency_snapshot?: string | null;
       customers: { full_name: string; phone: string } | Array<{ full_name: string; phone: string }> | null;
       order_items: Array<{
         id: string;
@@ -54,6 +55,7 @@ function mapSessionOrder(order: NonNullable<ApiTable["active_session"]>["orders"
     status: order.status,
     origin: order.origin,
     totalAmount: Number(order.total_amount),
+    currencySnapshot: order.currency_snapshot ?? null,
     customerName: customer?.full_name ?? null,
     customerPhone: customer?.phone ?? null,
     items,

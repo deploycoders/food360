@@ -70,12 +70,13 @@ export interface DashboardRecentOrder {
   origin: string;
   status: string;
   totalAmount: number;
+  currencySnapshot?: string | null;
   createdAt: string | null;
 }
 
 export interface DashboardSummary {
   generatedAt: string;
-  currency: string;
+  currency: string | null;
   timezone: string;
   metrics: DashboardMetricData;
   salesSeries: DashboardSalesPoint[];

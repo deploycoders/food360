@@ -14,7 +14,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import type { Table } from "@food360/types";
+import { formatCurrency, type Table } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import { getTables } from "@/services/tables.service";
 import { ordersService } from "@/services/orders.service";
 import type { Product } from "@/types/menu";
@@ -40,11 +41,6 @@ const ORIGINS: { value: OrderOrigin; label: string }[] = [
   { value: "DELIVERY", label: "Domicilio" },
 ];
 
-const currencyFormatter = new Intl.NumberFormat("es", {
-  style: "currency",
-  currency: "EUR",
-});
-
 export function CreateOrderModal({
   open,
   products,
@@ -52,6 +48,8 @@ export function CreateOrderModal({
   onClose,
   onCreated,
 }: CreateOrderModalProps) {
+  const { currency } = useRestaurant();
+  const formatMoney = (value: number) => formatCurrency(value, currency);
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
@@ -536,7 +534,7 @@ export function CreateOrderModal({
                             </p>
 
                             <p className="mt-1 text-sm font-semibold text-foreground">
-                              {currencyFormatter.format(product.price)}
+                              {formatMoney(product.price)}
                             </p>
                           </div>
 
@@ -609,7 +607,7 @@ export function CreateOrderModal({
                           </p>
 
                           <p className="mt-1 text-xs text-muted-foreground">
-                            {currencyFormatter.format(product.price)} / unidad
+                            {formatMoney(product.price)} / unidad
                           </p>
                         </div>
 
@@ -649,7 +647,7 @@ export function CreateOrderModal({
                         </div>
 
                         <span className="text-sm font-semibold tabular-nums text-foreground">
-                          {currencyFormatter.format(product.price * quantity)}
+                          {formatMoney(product.price * quantity)}
                         </span>
                       </div>
                     </div>
@@ -664,7 +662,7 @@ export function CreateOrderModal({
                   </span>
 
                   <span className="font-medium tabular-nums text-foreground">
-                    {currencyFormatter.format(total)}
+                    {formatMoney(total)}
                   </span>
                 </div>
 
@@ -674,7 +672,7 @@ export function CreateOrderModal({
                   </span>
 
                   <span className="text-2xl font-bold tracking-tight tabular-nums text-foreground">
-                    {currencyFormatter.format(total)}
+                    {formatMoney(total)}
                   </span>
                 </div>
 
@@ -706,7 +704,7 @@ export function CreateOrderModal({
               {submitting
                 ? "Creando pedido..."
                 : `Crear pedido${
-                    total > 0 ? ` · ${currencyFormatter.format(total)}` : ""
+                    total > 0 ? ` · ${formatMoney(total)}` : ""
                   }`}
             </button>
           </footer>

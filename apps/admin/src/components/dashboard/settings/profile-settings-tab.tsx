@@ -2,6 +2,7 @@
 
 import React from "react";
 
+import { SUPPORTED_CURRENCIES } from "@food360/types";
 import type { BusinessProfile } from "@/types/settings";
 
 import {
@@ -10,7 +11,6 @@ import {
   Mail,
   MapPin,
   DollarSign,
-  Percent,
   Globe,
   LoaderCircle,
   Save,
@@ -45,7 +45,7 @@ export function ProfileSettingsTab({
 }: ProfileSettingsTabProps) {
   const handleInputChange = (
     field: keyof BusinessProfile,
-    value: string | number,
+    value: string,
   ) => {
     onChange({
       ...data,
@@ -170,83 +170,83 @@ export function ProfileSettingsTab({
       <section className="rounded-2xl border border-border bg-card p-4 shadow-xs sm:p-6">
         <div>
           <h2 className="text-sm font-bold tracking-tight text-foreground">
-            Configuración regional y fiscal
+            Configuración regional
           </h2>
 
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Parámetros para la gestión de precios, impuestos y zona horaria
-            local.
+            Parámetros para la moneda principal de los precios y la zona horaria
+            local del restaurante.
           </p>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
           {/* Moneda */}
           <div className="min-w-0">
-            <label className={labelClassName}>Moneda principal</label>
+            <label htmlFor="settings-currency" className={labelClassName}>
+              Moneda principal
+            </label>
 
             <div className="relative">
               <DollarSign className={iconClassName} />
 
               <select
+                id="settings-currency"
                 value={data.currency}
                 onChange={(event) =>
                   handleInputChange("currency", event.target.value)
                 }
                 className={`${inputClassName} cursor-pointer appearance-none pl-10 pr-3`}
               >
-                <option value="EUR">EUR (€) - Euro</option>
-                <option value="USD">USD ($) - Dólar estadounidense</option>
-                <option value="VES">VES (Bs) - Bolívar venezolano</option>
-                <option value="MXN">MXN ($) - Peso mexicano</option>
+                {!data.currency && (
+                  <option value="">Selecciona una moneda...</option>
+                )}
+                {SUPPORTED_CURRENCIES.map((currencyOption) => (
+                  <option key={currencyOption.code} value={currencyOption.code}>
+                    {currencyOption.label}
+                  </option>
+                ))}
               </select>
             </div>
-          </div>
-
-          {/* Impuesto */}
-          <div className="min-w-0">
-            <label className={labelClassName}>Tasa de impuesto / IVA (%)</label>
-
-            <div className="relative">
-              <Percent className={iconClassName} />
-
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.5"
-                value={data.taxRate}
-                onChange={(event) =>
-                  handleInputChange(
-                    "taxRate",
-                    event.target.value === "" ? 0 : Number(event.target.value),
-                  )
-                }
-                className={`${inputClassName} pl-10`}
-              />
-            </div>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              Todos los productos y pedidos se muestran con precios finales en
+              esta moneda.
+            </p>
           </div>
 
           {/* Zona horaria */}
           <div className="min-w-0">
-            <label className={labelClassName}>Zona horaria</label>
+            <label htmlFor="settings-timezone" className={labelClassName}>
+              Zona horaria
+            </label>
 
             <div className="relative">
               <Globe className={iconClassName} />
 
               <select
+                id="settings-timezone"
                 value={data.timezone}
                 onChange={(event) =>
                   handleInputChange("timezone", event.target.value)
                 }
                 className={`${inputClassName} cursor-pointer appearance-none pl-10 pr-3`}
               >
+                {!data.timezone && (
+                  <option value="">Selecciona una zona horaria...</option>
+                )}
                 <option value="Europe/Madrid">Europe/Madrid</option>
-
                 <option value="America/Caracas">America/Caracas</option>
-
                 <option value="America/New_York">America/New_York</option>
-
                 <option value="America/Mexico_City">America/Mexico_City</option>
+                <option value="America/Bogota">America/Bogota</option>
+                <option value="America/Lima">America/Lima</option>
+                <option value="America/Santiago">America/Santiago</option>
+                <option value="America/Argentina/Buenos_Aires">
+                  America/Argentina/Buenos_Aires
+                </option>
+                <option value="America/Sao_Paulo">America/Sao_Paulo</option>
+                <option value="America/Montevideo">America/Montevideo</option>
+                <option value="America/Asuncion">America/Asuncion</option>
+                <option value="America/La_Paz">America/La_Paz</option>
               </select>
             </div>
           </div>

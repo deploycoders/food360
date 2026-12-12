@@ -42,7 +42,10 @@ export const ordersService = {
     });
   },
 
-  async updateItems(id: string, payload: UpdateOrderItemsInput): Promise<ApiOrder> {
+  async updateItems(
+    id: string,
+    payload: UpdateOrderItemsInput,
+  ): Promise<ApiOrder> {
     const response = await apiFetch<ApiResponse<ApiOrder>>(
       `/orders/${encodeURIComponent(id)}/items`,
       { method: "PATCH", body: JSON.stringify(payload) },
@@ -50,7 +53,11 @@ export const ordersService = {
     return response.data;
   },
 
-  async resolveChangeRequest(id: string, requestId: string, accept: boolean): Promise<ApiOrder> {
+  async resolveChangeRequest(
+    id: string,
+    requestId: string,
+    accept: boolean,
+  ): Promise<ApiOrder> {
     const response = await apiFetch<ApiResponse<ApiOrder>>(
       `/orders/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(requestId)}`,
       { method: "PATCH", body: JSON.stringify({ accept }) },

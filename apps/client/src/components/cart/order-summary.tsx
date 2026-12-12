@@ -1,6 +1,7 @@
 "use client";
 
 import { formatCurrency, formatOriginLabel } from "@/lib/formatters";
+import { useTenant } from "@/context/TenantContext";
 import type { OrderOrigin } from "@/types";
 
 interface OrderSummaryProps {
@@ -20,6 +21,7 @@ export default function OrderSummary({
   onSubmit,
   isSubmitting,
 }: OrderSummaryProps) {
+  const { currency } = useTenant();
   const originLabel =
     formatOriginLabel(origin, tableNumber) ?? "Origen pendiente";
 
@@ -45,7 +47,7 @@ export default function OrderSummary({
           </span>
 
           <span className="font-medium tabular-nums text-(--color-text-main)">
-            {formatCurrency(totalPrice)}
+            {formatCurrency(totalPrice, currency)}
           </span>
         </div>
 
@@ -53,7 +55,7 @@ export default function OrderSummary({
           <span className="text-(--color-text-muted)">Subtotal</span>
 
           <span className="font-medium tabular-nums text-(--color-text-main)">
-            {formatCurrency(totalPrice)}
+            {formatCurrency(totalPrice, currency)}
           </span>
         </div>
 
@@ -61,7 +63,7 @@ export default function OrderSummary({
           <span className="font-bold text-(--color-text-main)">Total</span>
 
           <span className="text-lg font-bold tabular-nums text-(--color-text-main)">
-            {formatCurrency(totalPrice)}
+            {formatCurrency(totalPrice, currency)}
           </span>
         </div>
       </div>

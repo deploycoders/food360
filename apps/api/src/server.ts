@@ -19,6 +19,8 @@ import { uploadsRouter } from "./routes/uploads.routes.js";
 import { publicRestaurantsRouter } from "./routes/public-restaurants.routes.js";
 import { publicTablesRouter } from "./routes/public-tables.routes.js";
 import { publicOrdersRouter } from "./routes/public-orders.routes.js";
+import { notificationsRouter } from "./routes/notifications.routes.js";
+import { internalNotificationsRouter } from "./routes/internal-notifications.routes.js";
 
 import { swaggerSpec } from "./swagger.js";
 import { verifyAuth } from "../auth.middleware.js";
@@ -31,8 +33,8 @@ export const createServer = (): Express => {
   app
     .disable("x-powered-by")
     .use(morgan("dev"))
-    .use(urlencoded({ extended: true }))
-    .use(json())
+    .use(urlencoded({ extended: true, limit: "256kb" }))
+    .use(json({ limit: "256kb" }))
     .use(cors())
     .get("/status", (_, res) => res.json({ ok: true }))
     .use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec))
@@ -49,6 +51,8 @@ export const createServer = (): Express => {
     .use("/api/v1/public/restaurants", publicRestaurantsRouter)
     .use("/api/v1/public/tables", publicTablesRouter)
     .use("/api/v1/public/orders", publicOrdersRouter)
+    .use("/api/v1/notifications", verifyAuth, notificationsRouter)
+    .use("/api/v1/internal/notifications", internalNotificationsRouter)
     .use("/api/v1/team/invitations/accept", teamInvitationAcceptRouter)
     .use("/api/v1/team", verifyAuth, teamRouter);
 

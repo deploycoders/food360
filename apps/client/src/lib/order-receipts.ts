@@ -76,6 +76,9 @@ export function isValidOrderReceipt(
     ["DINE_IN", "TAKEAWAY", "DELIVERY"].includes(String(order.origin)) &&
     Number.isFinite(order.total) &&
     Number(order.total) >= 0 &&
+    (order.currencySnapshot === undefined ||
+      order.currencySnapshot === null ||
+      typeof order.currencySnapshot === "string") &&
     Number.isSafeInteger(order.itemCount) &&
     typeof order.createdAt === "string" &&
     Number.isFinite(Date.parse(order.createdAt)) &&
@@ -139,6 +142,31 @@ export function updateOrderReceiptStatus(
       status,
     },
   });
+}
+
+export function updateOrderReceiptDetails(
+  restaurantId: string,
+  code: string,
+  patch: Partial<
+    Pick<
+      OrderPayload,
+      "status" | "items" | "total" | "itemCount" | "currencySnapshot"
+    >
+  >,
+): StoredOrderReceipt | null {
+  const receipt = readOrderReceipt(restaurantId, code);
+  if (!receipt) return null;
+
+  const nextReceipt: StoredOrderReceipt = {
+    ...receipt,
+    order: {
+      ...receipt.order,
+      ...patch,
+    },
+  };
+
+  writeJsonSessionStorage(receiptKey(restaurantId, code), nextReceipt);
+  return nextReceipt;
 }
 
 /** Keep legacy receipts intact: they have no public code and cannot be routed by UUID. */

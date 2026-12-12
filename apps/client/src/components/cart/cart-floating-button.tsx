@@ -8,7 +8,7 @@ import { formatCurrency } from "@/lib/formatters";
 
 export default function CartFloatingButton() {
   const { totalItems, totalPrice } = useCart();
-  const { slug } = useTenant();
+  const { slug, currency } = useTenant();
   const cartHref = getRestaurantPath("/cart", slug);
 
   if (totalItems === 0) return null;
@@ -48,7 +48,7 @@ export default function CartFloatingButton() {
         </div>
 
         <span className="font-extrabold text-sm text-white bg-black/20 px-3 py-1 rounded-lg">
-          {formatCurrency(totalPrice)}
+          {formatCurrency(totalPrice, currency)}
         </span>
       </Link>
     </div>

@@ -123,6 +123,7 @@ export default function CartPage() {
     isReady: tenantReady,
     status: tenantStatus,
     slug,
+    currency,
   } = useTenant();
 
   const shouldReduceMotion = useReducedMotion();
@@ -634,7 +635,7 @@ export default function CartPage() {
                             </h3>
 
                             <p className="mt-1 text-[11px] text-(--color-text-muted)">
-                              {formatCurrency(item.menuItem.price)} por unidad
+                              {formatCurrency(item.menuItem.price, currency)} por unidad
                             </p>
                           </div>
 
@@ -694,6 +695,7 @@ export default function CartPage() {
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-(--color-text-primary)">
                             {formatCurrency(
                               item.menuItem.price * item.quantity,
+                              currency,
                             )}
                           </span>
                         </div>
@@ -830,7 +832,7 @@ export default function CartPage() {
                     <span className="text-(--color-text-muted)">Subtotal</span>
 
                     <span className="font-medium tabular-nums text-(--color-text-primary)">
-                      {formatCurrency(totalPrice)}
+                      {formatCurrency(totalPrice, currency)}
                     </span>
                   </div>
 
@@ -847,7 +849,7 @@ export default function CartPage() {
                       </div>
 
                       <span className="shrink-0 font-editorial-serif text-2xl font-semibold tabular-nums text-(--color-text-primary)">
-                        {formatCurrency(totalPrice)}
+                        {formatCurrency(totalPrice, currency)}
                       </span>
                     </div>
                   </div>

@@ -29,6 +29,7 @@ export interface Order {
   customerPhone?: string;
   items: OrderItem[];
   total: number;
+  currencySnapshot: string | null;
   status: Exclude<OrderStatus, "all">;
   deliveryInstructions?: string | null;
   changeRequests: {

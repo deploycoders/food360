@@ -1,13 +1,17 @@
 "use client";
 
-import React from "react";
+import { useEffect, useRef } from "react";
 import { Eye, Utensils, ShoppingBag, Truck, ClipboardList } from "lucide-react";
+import { formatCurrency } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import type { Order, OrderStatus } from "@/types/order";
 
 interface OrdersTableProps {
   orders: Order[];
   onSelectOrder: (order: Order) => void;
   loading?: boolean;
+  highlightedOrderId?: string | null;
+  highlightNonce?: number;
 }
 
 const STATUS_BADGES: Record<
@@ -53,13 +57,6 @@ function formatDate(value: string): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
-}
-
-function formatMoney(value: number): string {
-  return new Intl.NumberFormat("es", {
-    style: "currency",
-    currency: "USD",
-  }).format(value);
 }
 
 function OrderTypeIcon({ type }: { type: Order["type"] }) {
@@ -110,7 +107,30 @@ export function OrdersTable({
   orders,
   onSelectOrder,
   loading = false,
+  highlightedOrderId = null,
+  highlightNonce = 0,
 }: OrdersTableProps) {
+  const { currency: restaurantCurrency } = useRestaurant();
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!highlightedOrderId || !containerRef.current) return;
+    const candidates = Array.from(
+      containerRef.current.querySelectorAll<HTMLElement>("[data-order-id]"),
+    );
+    const visibleTarget = candidates.find(
+      (element) =>
+        element.dataset.orderId === highlightedOrderId &&
+        element.getClientRects().length > 0,
+    );
+    if (!visibleTarget) return;
+
+    const frame = requestAnimationFrame(() => {
+      visibleTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [highlightedOrderId, highlightNonce, orders]);
+
   if (loading) {
     return (
       <div className="space-y-3" role="status" aria-label="Cargando órdenes">
@@ -144,13 +164,20 @@ export function OrdersTable({
   }
 
   return (
-    <>
+    <div ref={containerRef}>
       {/* Móvil: tarjetas */}
       <div className="grid grid-cols-1 gap-3 md:hidden">
-        {orders.map((order) => (
+        {orders.map((order) => {
+          const isHighlighted = highlightedOrderId === order.id;
+          return (
           <article
             key={order.id}
-            className="rounded-2xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-accent/30"
+            data-order-id={order.id}
+            className={`rounded-2xl border p-4 shadow-sm transition-all duration-300 ${
+              isHighlighted
+                ? "border-accent bg-accent/10 ring-2 ring-accent/35"
+                : "border-border bg-card hover:border-accent/30"
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -174,7 +201,10 @@ export function OrdersTable({
                 {order.tableOrDestination}
               </span>
               <span className="ml-auto shrink-0 text-sm font-bold text-foreground">
-                {formatMoney(order.total)}
+                {formatCurrency(
+                  order.total,
+                  order.currencySnapshot ?? restaurantCurrency,
+                )}
               </span>
             </div>
 
@@ -194,7 +224,8 @@ export function OrdersTable({
               </button>
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
 
       {/* Escritorio: tabla */}
@@ -214,10 +245,17 @@ export function OrdersTable({
             </thead>
 
             <tbody className="divide-y divide-border/70">
-              {orders.map((order) => (
+              {orders.map((order) => {
+                const isHighlighted = highlightedOrderId === order.id;
+                return (
                 <tr
                   key={order.id}
-                  className="transition-colors hover:bg-muted/30"
+                  data-order-id={order.id}
+                  className={`transition-colors duration-300 ${
+                    isHighlighted
+                      ? "bg-accent/10 ring-1 ring-inset ring-accent/40"
+                      : "hover:bg-muted/30"
+                  }`}
                 >
                   <td className="whitespace-nowrap px-4 py-4">
                     <p className="font-mono text-xs font-bold text-accent">
@@ -253,7 +291,10 @@ export function OrdersTable({
                   </td>
 
                   <td className="whitespace-nowrap px-4 py-4 text-right font-semibold tabular-nums text-foreground">
-                    {formatMoney(order.total)}
+                    {formatCurrency(
+                      order.total,
+                      order.currencySnapshot ?? restaurantCurrency,
+                    )}
                   </td>
 
                   <td className="whitespace-nowrap px-4 py-4">
@@ -272,11 +313,12 @@ export function OrdersTable({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
-    </>
+    </div>
   );
 }

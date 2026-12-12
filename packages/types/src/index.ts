@@ -9,3 +9,4 @@ export * from "./table";
 export * from "./reservation";
 export * from "./public-restaurant";
 export * from "./currency";
+export * from "./notification";

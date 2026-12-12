@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { AppRole } from "@food360/types";
+import { normalizeCurrencyCode, type AppRole } from "@food360/types";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 
@@ -17,16 +17,19 @@ interface Restaurant {
   id: string;
   name: string;
   slug: string;
+  currency: string | null;
 }
 
 interface RestaurantContextValue {
   restaurants: Restaurant[];
   currentRestaurant: Restaurant | null;
   restaurantId: string | null;
+  currency: string | null;
   role: AppRole | null;
   loading: boolean;
   error: string | null;
   selectRestaurant: (restaurantId: string) => void;
+  updateCurrentRestaurantCurrency: (currency: string | null) => void;
 }
 
 interface MembershipRow {
@@ -104,6 +107,23 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
     [restaurants],
   );
 
+  const updateCurrentRestaurantCurrency = useCallback(
+    (nextCurrency: string | null) => {
+      const normalized = normalizeCurrencyCode(nextCurrency);
+      setCurrentRestaurant((prev) =>
+        prev ? { ...prev, currency: normalized } : prev,
+      );
+      setRestaurants((prev) =>
+        prev.map((item) =>
+          item.id === currentRestaurant?.id
+            ? { ...item, currency: normalized }
+            : item,
+        ),
+      );
+    },
+    [currentRestaurant?.id],
+  );
+
   /**
    * Consulta el rol de la membresía activa seleccionada.
    * La consulta se limita al usuario autenticado y al restaurante
@@ -167,7 +187,8 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
               restaurants (
                 id,
                 name,
-                slug
+                slug,
+                currency
               )
             `,
           )
@@ -195,6 +216,7 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
               id: restaurant.id,
               name: restaurant.name,
               slug: restaurant.slug,
+              currency: normalizeCurrencyCode(restaurant.currency),
             });
           }
 
@@ -255,10 +277,12 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
         restaurants,
         currentRestaurant,
         restaurantId: currentRestaurant?.id ?? null,
+        currency: currentRestaurant?.currency ?? null,
         role,
         loading,
         error,
         selectRestaurant,
+        updateCurrentRestaurantCurrency,
       }}
     >
       {children}

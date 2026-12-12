@@ -35,6 +35,8 @@ export interface ApiOrder {
   tables?: { table_number: number } | Array<{ table_number: number }> | null;
   origin: string;
   status: ApiOrderStatus | null;
+  public_order_code?: string | null;
+  currency_snapshot?: string | null;
   total_amount: number | string;
   created_at: string;
   updated_at: string;

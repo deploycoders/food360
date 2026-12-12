@@ -9,6 +9,8 @@ import type { CategoryInfo, MenuItem } from "@/types";
 
 import { formatCurrency } from "@/lib/formatters";
 import { useCart } from "@/context/CartContext";
+import { useOrderEdit } from "@/context/OrderEditContext";
+import { useTenant } from "@/context/TenantContext";
 
 interface MenuProductCardProps {
   item: MenuItem;
@@ -22,10 +24,18 @@ export default function MenuProductCard({
   onSelectItem,
 }: MenuProductCardProps) {
   const { addItem, getItemQuantity } = useCart();
+  const {
+    isCatalogEditActive,
+    addCatalogItem,
+    getDraftItemQuantity,
+  } = useOrderEdit();
+  const { currency } = useTenant();
 
   const shouldReduceMotion = useReducedMotion();
 
-  const quantity = getItemQuantity(item.id);
+  const quantity = isCatalogEditActive
+    ? getDraftItemQuantity(item.id)
+    : getItemQuantity(item.id);
   const isAvailable = item.available;
 
   const categoryLabel = categories.find(
@@ -34,6 +44,10 @@ export default function MenuProductCard({
 
   const handleAddItem = () => {
     if (!isAvailable) return;
+    if (isCatalogEditActive) {
+      addCatalogItem(item);
+      return;
+    }
     addItem(item);
   };
 
@@ -138,7 +152,7 @@ export default function MenuProductCard({
       <div className="mt-auto px-0.5 pt-3">
         <div className="flex items-center justify-between gap-2">
           <span className="font-editorial-serif text-xl font-semibold tracking-tight text-(--color-text-primary) sm:text-2xl">
-            {formatCurrency(item.price)}
+            {formatCurrency(item.price, currency)}
           </span>
 
           <motion.button
@@ -175,7 +189,8 @@ export default function MenuProductCard({
 
         {quantity > 0 && (
           <p className="mt-2 text-[10px] font-medium text-(--color-forest)">
-            {quantity} {quantity === 1 ? "unidad" : "unidades"} en tu pedido
+            {quantity} {quantity === 1 ? "unidad" : "unidades"}{" "}
+            {isCatalogEditActive ? "en tu modificación" : "en tu pedido"}
           </p>
         )}
       </div>

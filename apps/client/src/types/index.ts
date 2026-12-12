@@ -71,6 +71,7 @@ export interface OrderPayload {
   deliveryAddress: string | null;
   deliveryInstructions: string | null;
   total: number;
+  currencySnapshot?: string | null;
   itemCount: number;
   createdAt: string;
   status: "PENDING" | "CONFIRMED" | "IN_PROGRESS" | "READY" | "SERVED" | "COMPLETED" | "CANCELLED";

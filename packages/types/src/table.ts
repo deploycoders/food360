@@ -21,6 +21,7 @@ export interface TableSessionOrder {
   status: string;
   origin: string;
   totalAmount: number;
+  currencySnapshot?: string | null;
   customerName: string | null;
   customerPhone: string | null;
   items: TableSessionOrderItem[];

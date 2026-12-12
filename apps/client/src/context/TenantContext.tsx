@@ -8,7 +8,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { PublicRestaurant } from "@food360/types";
+import {
+  normalizeCurrencyCode,
+  type PublicRestaurant,
+} from "@food360/types";
 
 import {
   readJsonSessionStorage,
@@ -23,6 +26,7 @@ export type TenantIdentity = {
   restaurantPublicId: string;
   slug: string;
   name: string;
+  currency?: string | null;
 };
 
 type TenantStatus = "idle" | "ready" | "missing";
@@ -31,6 +35,7 @@ interface TenantContextType {
   restaurantPublicId: string | null;
   slug: string | null;
   name: string | null;
+  currency: string | null;
   status: TenantStatus;
   isReady: boolean;
   setTenant: (tenant: TenantIdentity) => void;
@@ -55,7 +60,10 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         typeof stored.slug === "string" &&
         typeof stored.name === "string"
       ) {
-        setTenantState(stored);
+        setTenantState({
+          ...stored,
+          currency: normalizeCurrencyCode(stored.currency),
+        });
         setStatus("ready");
       } else {
         setStatus("missing");
@@ -65,9 +73,15 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setTenant = useCallback((next: TenantIdentity) => {
-    setTenantState(next);
+    const normalized: TenantIdentity = {
+      restaurantPublicId: next.restaurantPublicId,
+      slug: next.slug,
+      name: next.name,
+      currency: normalizeCurrencyCode(next.currency),
+    };
+    setTenantState(normalized);
     setStatus("ready");
-    writeJsonSessionStorage(LAST_TENANT_KEY, next);
+    writeJsonSessionStorage(LAST_TENANT_KEY, normalized);
   }, []);
 
   const setDemoTenant = useCallback(() => {
@@ -75,6 +89,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       restaurantPublicId: DEMO_TENANT_SCOPE,
       slug: DEMO_TENANT_SCOPE,
       name: "360 food",
+      currency: "USD",
     };
     setTenantState(demo);
     setStatus("ready");
@@ -91,6 +106,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     restaurantPublicId: tenant?.restaurantPublicId ?? null,
     slug: tenant?.slug ?? null,
     name: tenant?.name ?? null,
+    currency: normalizeCurrencyCode(tenant?.currency),
     status: isHydrated ? status : "idle",
     isReady: isHydrated && status === "ready" && tenant !== null,
     setTenant,
@@ -123,8 +139,15 @@ export function TenantBinder({
       restaurantPublicId: restaurant.publicId,
       slug: restaurant.slug,
       name: restaurant.name,
+      currency: restaurant.currency ?? null,
     });
-  }, [restaurant.publicId, restaurant.slug, restaurant.name, setTenant]);
+  }, [
+    restaurant.publicId,
+    restaurant.slug,
+    restaurant.name,
+    restaurant.currency,
+    setTenant,
+  ]);
 
   return null;
 }

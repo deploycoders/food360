@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   X,
   Printer,
@@ -18,6 +18,8 @@ import {
   XCircle,
   History,
 } from "lucide-react";
+import { formatCurrency } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import type { Order, OrderStatus } from "@/types/order";
 import type { Product } from "@/types/menu";
 import type { OrderChangeLog } from "@/types/order-api";
@@ -44,6 +46,8 @@ interface OrderDetailModalProps {
   onUpdateItems: (orderId: string, items: { product_id: string; quantity: number }[]) => void | Promise<void>;
   onResolveChangeRequest: (orderId: string, requestId: string, accept: boolean) => void | Promise<void>;
   resolvingChangeRequestId: string | null;
+  highlightedRequestId?: string | null;
+  focusNonce?: number;
 }
 
 const NEXT_ACTIONS: Partial<
@@ -102,13 +106,6 @@ const LOG_OPERATION_LABELS: Record<string, string> = {
   RESOLVE_CHANGE_REQUEST: "Solicitud de cambio resuelta",
 };
 
-function formatMoney(value: number): string {
-  return new Intl.NumberFormat("es", {
-    style: "currency",
-    currency: "USD",
-  }).format(value);
-}
-
 function formatDate(value: string): string {
   const date = new Date(value);
 
@@ -131,12 +128,73 @@ export function OrderDetailModal({
   onUpdateItems,
   onResolveChangeRequest,
   resolvingChangeRequestId,
+  highlightedRequestId = null,
+  focusNonce = 0,
 }: OrderDetailModalProps) {
+  const { currency: restaurantCurrency } = useRestaurant();
+  const orderCurrency = order?.currencySnapshot ?? restaurantCurrency;
+  const formatMoney = (value: number) => formatCurrency(value, orderCurrency);
+  const formatProductMoney = (value: number) =>
+    formatCurrency(value, restaurantCurrency);
   const [draftItems, setDraftItems] = useState<DraftItem[]>([]);
   const [selectedProductId, setSelectedProductId] = useState("");
   const [logs, setLogs] = useState<OrderChangeLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
+  const [transientFocusMode, setTransientFocusMode] = useState<"summary" | "request" | null>(null);
+  const modalSectionRef = useRef<HTMLElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!order) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !updating) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [order, updating, onClose]);
+
+  useEffect(() => {
+    if (!order || focusNonce <= 0) return;
+
+    const hasMatchingRequest = Boolean(
+      highlightedRequestId &&
+        order.changeRequests.some((req) => req.id === highlightedRequestId),
+    );
+
+    const frame = requestAnimationFrame(() => {
+      setTransientFocusMode(hasMatchingRequest ? "request" : "summary");
+      modalSectionRef.current?.focus({ preventScroll: true });
+
+      if (hasMatchingRequest && highlightedRequestId && scrollBodyRef.current) {
+        const targetEl = Array.from(
+          scrollBodyRef.current.querySelectorAll<HTMLElement>(
+            "[data-change-request-id]",
+          ),
+        ).find((el) => el.dataset.changeRequestId === highlightedRequestId);
+
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
+      }
+
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    const timer = setTimeout(() => {
+      setTransientFocusMode(null);
+    }, 2400);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [order, focusNonce, highlightedRequestId]);
+
+  const activeFocusMode = order && focusNonce > 0 ? transientFocusMode : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -207,10 +265,12 @@ export function OrderDetailModal({
       }}
     >
       <section
+        ref={modalSectionRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="order-detail-title"
-        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-w-xl sm:rounded-2xl"
+        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl focus:outline-none sm:max-w-xl sm:rounded-2xl"
       >
         <header className="flex items-center justify-between gap-4 border-b border-border bg-muted/30 p-4 sm:p-5">
           <div className="min-w-0">
@@ -234,8 +294,17 @@ export function OrderDetailModal({
           </button>
         </header>
 
-        <div className="space-y-5 overflow-y-auto p-4 sm:p-5">
-          <div className="grid grid-cols-2 gap-4 rounded-xl border border-border bg-muted/20 p-3 sm:p-4">
+        <div
+          ref={scrollBodyRef}
+          className="space-y-5 overflow-y-auto p-4 sm:p-5"
+        >
+          <div
+            className={`grid grid-cols-2 gap-4 rounded-xl border p-3 transition-all duration-300 sm:p-4 ${
+              activeFocusMode === "summary"
+                ? "border-accent/60 bg-accent/10 ring-2 ring-accent/30"
+                : "border-border bg-muted/20"
+            }`}
+          >
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">Cliente</p>
               <p className="mt-1 wrap-break-word text-sm font-semibold text-foreground">
@@ -293,7 +362,7 @@ export function OrderDetailModal({
               <div className="mb-3 flex gap-2">
                 <select value={selectedProductId} onChange={(event) => setSelectedProductId(event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-xs text-foreground">
                   <option value="">Añadir producto…</option>
-                  {products.filter((product) => product.isActive && !product.isOutOfStock).map((product) => <option key={product.id} value={product.id}>{product.name} · {formatMoney(product.price)}</option>)}
+                  {products.filter((product) => product.isActive && !product.isOutOfStock).map((product) => <option key={product.id} value={product.id}>{product.name} · {formatProductMoney(product.price)}</option>)}
                 </select>
                 <button type="button" onClick={addSelectedProduct} disabled={!selectedProductId} className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-border px-3 text-xs font-semibold disabled:opacity-50"><Plus className="h-4 w-4" />Añadir</button>
               </div>
@@ -345,16 +414,54 @@ export function OrderDetailModal({
           {order.changeRequests.length > 0 && (
             <section className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Solicitudes de cambio del cliente</h3>
-              {order.changeRequests.map((request) => (
-                <article key={request.id} className="rounded-xl border border-border bg-card p-3">
+              {order.changeRequests.map((request) => {
+                const isRequestHighlighted =
+                  highlightedRequestId === request.id &&
+                  activeFocusMode === "request";
+                return (
+                <article
+                  key={request.id}
+                  data-change-request-id={request.id}
+                  className={`rounded-xl border p-3 transition-all duration-300 ${
+                    isRequestHighlighted
+                      ? "border-accent bg-accent/10 ring-2 ring-accent/40"
+                      : "border-border bg-card"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-foreground">{request.status === "PENDING" ? "Pendiente de revisión" : request.status === "ACCEPTED" ? "Aceptada" : "Rechazada"}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-semibold text-foreground">{request.status === "PENDING" ? "Pendiente de revisión" : request.status === "ACCEPTED" ? "Aceptada" : "Rechazada"}</p>
+                      {highlightedRequestId === request.id && (
+                        <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent">
+                          Relacionada
+                        </span>
+                      )}
+                    </div>
                     <time className="text-[10px] text-muted-foreground">{formatDate(request.createdAt)}</time>
                   </div>
                   <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
                     {request.items.map((item) => {
                       const product = products.find((candidate) => candidate.id === item.productId);
-                      return <li key={item.productId}>{item.quantity}× {product?.name ?? `Producto ${item.productId.slice(0, 8)}`}</li>;
+                      const originalItem = order.items.find(
+                        (candidate) => candidate.productId === item.productId,
+                      );
+                      const itemName =
+                        product?.name ??
+                        originalItem?.name ??
+                        `Producto ${item.productId.slice(0, 8)}`;
+                      const isAddedItem = !originalItem;
+                      return (
+                        <li key={item.productId} className="flex items-center gap-1.5">
+                          <span>
+                            {item.quantity}× {itemName}
+                          </span>
+                          {isAddedItem && (
+                            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                              Nuevo
+                            </span>
+                          )}
+                        </li>
+                      );
                     })}
                   </ul>
                   {request.status === "PENDING" && (
@@ -364,7 +471,8 @@ export function OrderDetailModal({
                     </div>
                   )}
                 </article>
-              ))}
+                );
+              })}
             </section>
           )}
 
@@ -430,8 +538,11 @@ export function OrderDetailModal({
               </span>
             </div>
             <p className="mt-2 text-xs text-muted-foreground">
-              Importe total registrado por el servidor. Los impuestos y pagos no
-              se desglosan mientras la API no proporcione esos datos.
+              {order.currencySnapshot
+                ? `Importe total calculado por el servidor con precios finales (${order.currencySnapshot}).`
+                : restaurantCurrency
+                  ? `Pedido anterior sin snapshot de moneda. Mostrado con la moneda actual del restaurante (${restaurantCurrency}) como referencia no verificada.`
+                  : "Importe total calculado por el servidor con precios finales. Configura la moneda del restaurante en Ajustes."}
             </p>
           </div>
         </div>

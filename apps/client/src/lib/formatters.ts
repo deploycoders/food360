@@ -1,7 +1,12 @@
+import { formatCurrency as sharedFormatCurrency } from "@food360/types";
 import type { OrderOrigin, OrderOriginState } from "@/types";
 
-export function formatCurrency(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+export function formatCurrency(
+  amount: number,
+  currency: string | null | undefined,
+  locale?: string,
+): string {
+  return sharedFormatCurrency(amount, currency, locale);
 }
 
 export function formatPhone(phone: string): string {

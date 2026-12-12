@@ -36,20 +36,26 @@ tablesRouter.get("/", async (req: Request, res: Response) => {
     if (sessionsError) throw sessionsError;
 
     const sessionIds = (sessions ?? []).map((session) => session.id);
-    const { data: orders, error: ordersError } = await supabaseAdmin
-      .from("orders")
-      .select("id, restaurant_id, customer_id, table_id, table_session_id, origin, status, total_amount, created_at, updated_at, customers(id, full_name, phone), order_items(*)")
-      .eq("restaurant_id", restaurant_id)
-      .in("table_session_id", sessionIds)
-      .order("created_at", { ascending: true });
+    const { data: orders, error: ordersError } = sessionIds.length
+      ? await supabaseAdmin
+          .from("orders")
+          .select("*, customers(id, full_name, phone), order_items(*)")
+          .eq("restaurant_id", restaurant_id)
+          .in("table_session_id", sessionIds)
+          .order("created_at", { ascending: true })
+      : { data: [], error: null };
     if (ordersError) throw ordersError;
 
-    const ordersBySession = new Map<string, NonNullable<typeof orders>>();
-    for (const order of orders ?? []) {
-      if (!order.table_session_id) continue;
-      const sessionOrders = ordersBySession.get(order.table_session_id) ?? [];
+    const ordersBySession = new Map<string, Array<Record<string, unknown>>>();
+    for (const order of (orders ?? []) as Array<Record<string, unknown>>) {
+      const sessionId =
+        typeof order.table_session_id === "string"
+          ? order.table_session_id
+          : null;
+      if (!sessionId) continue;
+      const sessionOrders = ordersBySession.get(sessionId) ?? [];
       sessionOrders.push(order);
-      ordersBySession.set(order.table_session_id, sessionOrders);
+      ordersBySession.set(sessionId, sessionOrders);
     }
     const sessionByTable = new Map(
       (sessions ?? []).map((session) => [session.table_id, {
@@ -104,7 +110,7 @@ tablesRouter.get("/:id/session", async (req: Request, res: Response) => {
     const { data: orders, error: ordersError } = session
       ? await supabaseAdmin
           .from("orders")
-          .select("id, restaurant_id, customer_id, table_id, table_session_id, origin, status, total_amount, created_at, updated_at, customers(id, full_name, phone), order_items(*)")
+          .select("*, customers(id, full_name, phone), order_items(*)")
           .eq("restaurant_id", restaurantId)
           .eq("table_session_id", session.id)
           .order("created_at", { ascending: true })

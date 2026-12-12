@@ -2,6 +2,8 @@
 
 import { motion } from "motion/react";
 import { Clock, Edit3, Trash2, Box, Utensils } from "lucide-react";
+import { formatCurrency } from "@food360/types";
+import { useRestaurant } from "@/context/RestaurantContext";
 import type { Dish } from "@/types/menu";
 
 interface DishCardProps {
@@ -24,6 +26,7 @@ export function DishCard({
   canDelete,
   canManageAvailability,
 }: DishCardProps) {
+  const { currency } = useRestaurant();
   const status = !dish.isActive
     ? "Desactivado"
     : dish.isOutOfStock
@@ -149,7 +152,7 @@ export function DishCard({
       {/* Footer */}
       <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
         <span className="font-mono text-base font-extrabold text-foreground">
-          ${dish.price.toFixed(2)}
+          {formatCurrency(dish.price, currency)}
         </span>
 
         <div className="flex items-center gap-1">

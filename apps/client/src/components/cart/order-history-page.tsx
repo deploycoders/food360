@@ -94,6 +94,7 @@ export default function OrderHistoryPage({
     restaurantPublicId,
     isReady,
     slug,
+    currency,
     status: tenantStatus,
   } = useTenant();
 
@@ -286,7 +287,7 @@ export default function OrderHistoryPage({
               </span>
 
               <span className="font-semibold tabular-nums text-(--color-text-primary)">
-                {formatCurrency(order.total)}
+                {formatCurrency(order.total, order.currencySnapshot ?? currency)}
               </span>
             </div>
 
@@ -297,7 +298,7 @@ export default function OrderHistoryPage({
                   {order.itemCount === 1 ? "artículo" : "artículos"}
                 </p>
                 <p className="mt-0.5 text-sm font-semibold tabular-nums text-(--color-text-primary)">
-                  {formatCurrency(order.total)}
+                  {formatCurrency(order.total, order.currencySnapshot ?? currency)}
                 </p>
               </div>
 
