@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
-  allowedDevOrigins: ["192.168.0.203"],
+  allowedDevOrigins: ["192.168.0.203", '*.trycloudflare.com',],
 };
 
 export default nextConfig;

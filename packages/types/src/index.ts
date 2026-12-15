@@ -10,3 +10,4 @@ export * from "./reservation";
 export * from "./public-restaurant";
 export * from "./currency";
 export * from "./notification";
+export * from "./model-3d";

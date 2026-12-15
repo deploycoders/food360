@@ -1,3 +1,5 @@
+import type { Model3DCalibration } from "@food360/types";
+
 export type MenuCategory =
   | "summer-bites"
   | "happy-hour"
@@ -23,6 +25,8 @@ export interface MenuItem {
   tags?: string[];
   model3DEnabled?: boolean;
   model3DUrl?: string | null;
+  model3DUsdzUrl?: string | null;
+  model3DCalibration?: Model3DCalibration | null;
 }
 
 export interface CategoryInfo {

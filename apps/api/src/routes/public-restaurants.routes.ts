@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@food360/database";
+import { normalizeModel3DCalibration } from "@food360/types";
 import { Router } from "express";
 
 import {
@@ -184,29 +185,66 @@ publicRestaurantsRouter.get("/:slug/menu", async (req, res) => {
 
     // 4. Obtener productos activos que pertenecen a categorías activas.
     // Los productos agotados se incluyen para que Client pueda indicarlo.
-    const { data: products, error: productsError } = await supabaseAdmin
-      .from("products")
-      .select(
-        `
-    id,
-    category_id,
-    name,
-    description,
-    price,
-    image_url,
-    is_out_of_stock,
-    model_3d_enabled,
-    model_3d_url,
-    category:categories!inner (
+    // Si las columnas opcionales de calibración 3D aún no se migraron en Supabase,
+    // hacemos fallback automático a las columnas base para mantener retrocompatibilidad.
+    const baseProductColumns = `
       id,
-      is_active
-    )
-  `,
+      category_id,
+      name,
+      description,
+      price,
+      image_url,
+      is_out_of_stock,
+      model_3d_enabled,
+      model_3d_url,
+      usdz_url,
+      category:categories!inner (
+        id,
+        is_active
       )
+    `;
+    const calibratedProductColumns = `
+      id,
+      category_id,
+      name,
+      description,
+      price,
+      image_url,
+      is_out_of_stock,
+      model_3d_enabled,
+      model_3d_url,
+      usdz_url,
+      model_3d_width_cm,
+      model_3d_depth_cm,
+      model_3d_height_cm,
+      model_3d_calibration_status,
+      model_3d_scale_factor,
+      category:categories!inner (
+        id,
+        is_active
+      )
+    `;
+
+    let { data: products, error: productsError } = await supabaseAdmin
+      .from("products")
+      .select(calibratedProductColumns)
       .eq("restaurant_id", restaurantId)
       .eq("is_active", true)
       .eq("categories.is_active", true)
       .order("name", { ascending: true });
+
+    if (productsError?.code === "42703") {
+      const fallbackResult = await supabaseAdmin
+        .from("products")
+        .select(baseProductColumns)
+        .eq("restaurant_id", restaurantId)
+        .eq("is_active", true)
+        .eq("categories.is_active", true)
+        .order("name", { ascending: true });
+
+      products = fallbackResult.data as typeof products;
+      productsError = fallbackResult.error;
+    }
 
     if (productsError) {
       console.error(
@@ -235,20 +273,34 @@ publicRestaurantsRouter.get("/:slug/menu", async (req, res) => {
         })),
 
         products: (products ?? []).map((product) => {
-          const has3DModel = Boolean(
-            product.model_3d_enabled && product.model_3d_url,
-          );
+          const row = product as Record<string, unknown>;
+          const model3DUrl =
+            typeof row.model_3d_url === "string" && row.model_3d_url.trim()
+              ? row.model_3d_url.trim()
+              : null;
+          const has3DModel = Boolean(row.model_3d_enabled && model3DUrl);
+          const usdzUrl =
+            has3DModel &&
+            typeof row.usdz_url === "string" &&
+            row.usdz_url.trim()
+              ? row.usdz_url.trim()
+              : null;
 
           return {
-            id: product.id,
-            categoryId: product.category_id,
-            name: product.name,
-            description: product.description ?? "",
-            price: Number(product.price),
-            image: product.image_url ?? "",
-            available: !product.is_out_of_stock,
+            id: String(row.id),
+            categoryId: String(row.category_id),
+            name: String(row.name),
+            description:
+              typeof row.description === "string" ? row.description : "",
+            price: Number(row.price),
+            image: typeof row.image_url === "string" ? row.image_url : "",
+            available: !row.is_out_of_stock,
             model3DEnabled: has3DModel,
-            model3DUrl: has3DModel ? product.model_3d_url : null,
+            model3DUrl: has3DModel ? model3DUrl : null,
+            model3DUsdzUrl: usdzUrl,
+            model3DCalibration: has3DModel
+              ? normalizeModel3DCalibration(row)
+              : null,
           };
         }),
       },

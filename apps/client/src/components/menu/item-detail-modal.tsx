@@ -233,7 +233,13 @@ function ItemDetailContent({
             <Product3DViewer
               modelUrl={item.model3DUrl!}
               productName={item.name}
-              posterUrl={item.image || undefined}
+              posterUrl={
+                item.image && item.image !== "/food-placeholder.svg"
+                  ? item.image
+                  : undefined
+              }
+              iosModelUrl={item.model3DUsdzUrl ?? undefined}
+              calibration={item.model3DCalibration ?? null}
             />
           ) : (
             <>
@@ -262,7 +268,7 @@ function ItemDetailContent({
               type="button"
               whileTap={tapAnimation}
               onClick={() => setShow3D((previous) => !previous)}
-              className="absolute bottom-4 right-4 z-10 flex items-center gap-2 rounded-full border border-white/25 bg-black/50 px-3.5 py-2.5 text-[10px] font-semibold text-white shadow-sm backdrop-blur-md transition-colors hover:bg-black/70"
+              className="absolute bottom-4 right-4 z-10 flex min-h-10 items-center gap-2 rounded-full border border-white/25 bg-black/55 px-3.5 py-2 text-[11px] font-semibold text-white shadow-sm backdrop-blur-md transition-colors hover:bg-black/75"
             >
               {show3D ? (
                 <>

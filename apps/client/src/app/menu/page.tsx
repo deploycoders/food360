@@ -167,6 +167,8 @@ export default function MenuPage({
             isPopular: false,
             model3DEnabled: product.model3DEnabled,
             model3DUrl: product.model3DUrl,
+            model3DUsdzUrl: product.model3DUsdzUrl ?? null,
+            model3DCalibration: product.model3DCalibration ?? null,
           }));
 
           setCategories(nextCategories);
@@ -218,6 +220,8 @@ export default function MenuPage({
           isPopular: false,
           model3DEnabled: product.model3DEnabled,
           model3DUrl: product.model3DUrl,
+          model3DUsdzUrl: product.model3DUsdzUrl ?? null,
+          model3DCalibration: product.model3DCalibration ?? null,
         }));
 
         setCategories(nextCategories);

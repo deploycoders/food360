@@ -1,3 +1,8 @@
+import {
+  normalizeModel3DCalibration,
+  type Model3DCalibration,
+} from "@food360/types";
+
 export interface PublicMenuCategory {
   id: string;
   label: string;
@@ -14,6 +19,8 @@ export interface PublicMenuProduct {
   available: boolean;
   model3DEnabled: boolean;
   model3DUrl: string | null;
+  model3DUsdzUrl?: string | null;
+  model3DCalibration?: Model3DCalibration | null;
 }
 
 export interface PublicMenu {
@@ -80,7 +87,10 @@ function isPublicMenuResponse(
       typeof product.image === "string" &&
       typeof product.available === "boolean" &&
       typeof product.model3DEnabled === "boolean" &&
-      (typeof product.model3DUrl === "string" || product.model3DUrl === null),
+      (typeof product.model3DUrl === "string" || product.model3DUrl === null) &&
+      (product.model3DUsdzUrl === undefined ||
+        typeof product.model3DUsdzUrl === "string" ||
+        product.model3DUsdzUrl === null),
   );
 
   return validCategories && validProducts;
@@ -127,5 +137,15 @@ export async function getPublicMenu(slug: string): Promise<PublicMenu> {
     throw new Error("La estructura de la carta recibida no es válida.");
   }
 
-  return result.data;
+  return {
+    categories: result.data.categories,
+    products: result.data.products.map((product) => ({
+      ...product,
+      model3DUsdzUrl:
+        typeof product.model3DUsdzUrl === "string" && product.model3DUsdzUrl.trim()
+          ? product.model3DUsdzUrl.trim()
+          : null,
+      model3DCalibration: normalizeModel3DCalibration(product.model3DCalibration),
+    })),
+  };
 }
