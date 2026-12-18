@@ -1,10 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { supabaseAdmin } from "@food360/database";
-import type { AdminNotification } from "@food360/types";
+import { hasPermission, type AdminNotification } from "@food360/types";
 import { isNotificationsSchemaMissing } from "../lib/notifications.service.js";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 import {
   getVapidPublicKey,
   isWebPushConfigured,
+  validatePushEndpointDestination,
   validatePushSubscriptionInput,
 } from "../lib/web-push.js";
 
@@ -12,6 +14,8 @@ export const notificationsRouter: Router = Router();
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const MAX_ACTIVE_STAFF_PUSH_SUBSCRIPTIONS = 10;
 
 const ALLOWED_TYPES = new Set([
   "PUBLIC_ORDER_CREATED",
@@ -22,6 +26,14 @@ const ALLOWED_TYPES = new Set([
   "INFO",
   "SYSTEM",
 ]);
+
+export const staffPushRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 20,
+  message: "Demasiadas solicitudes sobre suscripciones Push.",
+  keyGenerator: (req) =>
+    `staff-push:${req.restaurantId ?? "none"}:${req.user?.id ?? resolveClientIp(req)}`,
+});
 
 interface NotificationRow {
   id: string;
@@ -56,17 +68,145 @@ function mapNotificationRow(row: NotificationRow): AdminNotification {
   };
 }
 
+function requireNotificationsPermission(req: Request, res: Response): boolean {
+  if (!hasPermission(req.userRole, "orders.view")) {
+    res.status(403).json({
+      success: false,
+      error: "No tienes permisos para acceder a las notificaciones.",
+    });
+    return false;
+  }
+  return true;
+}
+
 function sendSchemaNotReady(res: Response) {
   return res.status(503).json({
     success: false,
-    error:
-      "El módulo de notificaciones requiere aplicar la migración SQL pendiente en Supabase.",
+    error: "El módulo de notificaciones no está disponible temporalmente.",
   });
 }
+
+export const notificationsRoutesDb = {
+  listNotifications: async (params: {
+    restaurantId: string;
+    userId: string;
+    offset: number;
+    limit: number;
+    statusFilter: string;
+    typeFilter: string | null;
+  }) => {
+    let query = supabaseAdmin
+      .from("notifications")
+      .select(
+        "id, restaurant_id, user_id, order_id, public_order_code, title, message, type, is_read, read_at, metadata, created_at",
+        { count: "exact" },
+      )
+      .eq("restaurant_id", params.restaurantId)
+      .eq("user_id", params.userId)
+      .order("created_at", { ascending: false })
+      .range(params.offset, params.offset + params.limit - 1);
+
+    if (params.statusFilter === "unread") {
+      query = query.eq("is_read", false);
+    } else if (params.statusFilter === "read") {
+      query = query.eq("is_read", true);
+    }
+
+    if (params.typeFilter) {
+      query = query.eq("type", params.typeFilter);
+    }
+
+    return query;
+  },
+
+  countUnread: async (restaurantId: string, userId: string) =>
+    supabaseAdmin
+      .from("notifications")
+      .select("id", { count: "exact", head: true })
+      .eq("restaurant_id", restaurantId)
+      .eq("user_id", userId)
+      .eq("is_read", false),
+
+  markAllRead: async (restaurantId: string, userId: string, nowIso: string) =>
+    supabaseAdmin
+      .from("notifications")
+      .update({ is_read: true, read_at: nowIso })
+      .eq("restaurant_id", restaurantId)
+      .eq("user_id", userId)
+      .eq("is_read", false),
+
+  markOneRead: async (
+    id: string,
+    restaurantId: string,
+    userId: string,
+    nowIso: string,
+  ) =>
+    supabaseAdmin
+      .from("notifications")
+      .update({ is_read: true, read_at: nowIso })
+      .eq("id", id)
+      .eq("restaurant_id", restaurantId)
+      .eq("user_id", userId)
+      .select(
+        "id, restaurant_id, user_id, order_id, public_order_code, title, message, type, is_read, read_at, metadata, created_at",
+      )
+      .maybeSingle(),
+
+  countActivePushSubscriptions: async (
+    restaurantId: string,
+    userId: string,
+    endpoint?: string | null,
+  ) => {
+    let query = supabaseAdmin
+      .from("staff_push_subscriptions")
+      .select("id", { count: "exact", head: true })
+      .eq("restaurant_id", restaurantId)
+      .eq("user_id", userId)
+      .eq("is_active", true);
+
+    if (endpoint) {
+      query = query.eq("endpoint", endpoint);
+    }
+
+    return query;
+  },
+
+  upsertStaffPushSubscription: async (payload: {
+    restaurant_id: string;
+    user_id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    user_agent: string | null;
+    is_active: true;
+    failed_count: 0;
+    last_error: null;
+    updated_at: string;
+  }) =>
+    supabaseAdmin
+      .from("staff_push_subscriptions")
+      .upsert(payload, { onConflict: "restaurant_id,user_id,endpoint" })
+      .select("id")
+      .single(),
+
+  deactivateStaffPushSubscription: async (
+    restaurantId: string,
+    userId: string,
+    endpoint: string,
+    nowIso: string,
+  ) =>
+    supabaseAdmin
+      .from("staff_push_subscriptions")
+      .update({ is_active: false, updated_at: nowIso })
+      .eq("restaurant_id", restaurantId)
+      .eq("user_id", userId)
+      .eq("endpoint", endpoint),
+};
 
 // GET /api/v1/notifications
 notificationsRouter.get("/", async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
+  if (!requireNotificationsPermission(req, res)) return;
 
   const limitParam = Number(req.query.limit ?? 20);
   const offsetParam = Number(req.query.offset ?? 0);
@@ -91,35 +231,16 @@ notificationsRouter.get("/", async (req: Request, res: Response) => {
   }
 
   try {
-    let query = supabaseAdmin
-      .from("notifications")
-      .select(
-        "id, restaurant_id, user_id, order_id, public_order_code, title, message, type, is_read, read_at, metadata, created_at",
-        { count: "exact" },
-      )
-      .eq("restaurant_id", req.restaurantId)
-      .eq("user_id", req.user.id)
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (statusFilter === "unread") {
-      query = query.eq("is_read", false);
-    } else if (statusFilter === "read") {
-      query = query.eq("is_read", true);
-    }
-
-    if (typeFilter) {
-      query = query.eq("type", typeFilter);
-    }
-
     const [listResult, unreadResult] = await Promise.all([
-      query,
-      supabaseAdmin
-        .from("notifications")
-        .select("id", { count: "exact", head: true })
-        .eq("restaurant_id", req.restaurantId)
-        .eq("user_id", req.user.id)
-        .eq("is_read", false),
+      notificationsRoutesDb.listNotifications({
+        restaurantId: req.restaurantId,
+        userId: req.user.id,
+        offset,
+        limit,
+        statusFilter,
+        typeFilter,
+      }),
+      notificationsRoutesDb.countUnread(req.restaurantId, req.user.id),
     ]);
 
     if (listResult.error) {
@@ -163,14 +284,13 @@ notificationsRouter.get("/", async (req: Request, res: Response) => {
 // GET /api/v1/notifications/unread-count
 notificationsRouter.get("/unread-count", async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
+  if (!requireNotificationsPermission(req, res)) return;
 
   try {
-    const { count, error } = await supabaseAdmin
-      .from("notifications")
-      .select("id", { count: "exact", head: true })
-      .eq("restaurant_id", req.restaurantId)
-      .eq("user_id", req.user.id)
-      .eq("is_read", false);
+    const { count, error } = await notificationsRoutesDb.countUnread(
+      req.restaurantId,
+      req.user.id,
+    );
 
     if (error) {
       if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);
@@ -192,14 +312,16 @@ notificationsRouter.get("/unread-count", async (req: Request, res: Response) => 
 
 // PATCH /api/v1/notifications/read-all
 notificationsRouter.patch("/read-all", async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (!requireNotificationsPermission(req, res)) return;
+
   try {
     const now = new Date().toISOString();
-    const { error } = await supabaseAdmin
-      .from("notifications")
-      .update({ is_read: true, read_at: now })
-      .eq("restaurant_id", req.restaurantId)
-      .eq("user_id", req.user.id)
-      .eq("is_read", false);
+    const { error } = await notificationsRoutesDb.markAllRead(
+      req.restaurantId,
+      req.user.id,
+      now,
+    );
 
     if (error) {
       if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);
@@ -218,6 +340,9 @@ notificationsRouter.patch("/read-all", async (req: Request, res: Response) => {
 
 // PATCH /api/v1/notifications/:id/read
 notificationsRouter.patch("/:id/read", async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (!requireNotificationsPermission(req, res)) return;
+
   const { id } = req.params;
   if (!UUID_PATTERN.test(id)) {
     return res
@@ -227,16 +352,12 @@ notificationsRouter.patch("/:id/read", async (req: Request, res: Response) => {
 
   try {
     const now = new Date().toISOString();
-    const { data, error } = await supabaseAdmin
-      .from("notifications")
-      .update({ is_read: true, read_at: now })
-      .eq("id", id)
-      .eq("restaurant_id", req.restaurantId)
-      .eq("user_id", req.user.id)
-      .select(
-        "id, restaurant_id, user_id, order_id, public_order_code, title, message, type, is_read, read_at, metadata, created_at",
-      )
-      .maybeSingle();
+    const { data, error } = await notificationsRoutesDb.markOneRead(
+      id,
+      req.restaurantId,
+      req.user.id,
+      now,
+    );
 
     if (error) {
       if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);
@@ -265,8 +386,10 @@ notificationsRouter.patch("/:id/read", async (req: Request, res: Response) => {
 // GET /api/v1/notifications/push/vapid-public-key
 notificationsRouter.get(
   "/push/vapid-public-key",
-  (_req: Request, res: Response) => {
+  (req: Request, res: Response) => {
     res.set("Cache-Control", "no-store");
+    if (!requireNotificationsPermission(req, res)) return;
+
     const publicKey = getVapidPublicKey();
     const enabled = isWebPushConfigured();
     return res.json({
@@ -282,22 +405,18 @@ notificationsRouter.get(
 // GET /api/v1/notifications/push/status
 notificationsRouter.get("/push/status", async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
+  if (!requireNotificationsPermission(req, res)) return;
+
   const endpoint =
     typeof req.query.endpoint === "string" ? req.query.endpoint.trim() : null;
 
   try {
-    let query = supabaseAdmin
-      .from("staff_push_subscriptions")
-      .select("id", { count: "exact", head: true })
-      .eq("restaurant_id", req.restaurantId)
-      .eq("user_id", req.user.id)
-      .eq("is_active", true);
-
-    if (endpoint) {
-      query = query.eq("endpoint", endpoint);
-    }
-
-    const { count, error } = await query;
+    const { count, error } =
+      await notificationsRoutesDb.countActivePushSubscriptions(
+        req.restaurantId,
+        req.user.id,
+        endpoint,
+      );
     if (error) {
       if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);
       throw error;
@@ -323,7 +442,11 @@ notificationsRouter.get("/push/status", async (req: Request, res: Response) => {
 // POST /api/v1/notifications/push/subscribe
 notificationsRouter.post(
   "/push/subscribe",
+  staffPushRateLimiter,
   async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    if (!requireNotificationsPermission(req, res)) return;
+
     if (!isWebPushConfigured()) {
       return res.status(503).json({
         success: false,
@@ -338,29 +461,70 @@ notificationsRouter.post(
       return res.status(400).json({ success: false, error: validation.error });
     }
 
+    const destinationCheck = await validatePushEndpointDestination(
+      validation.data.endpoint,
+    );
+    if (!destinationCheck.valid) {
+      return res
+        .status(400)
+        .json({ success: false, error: destinationCheck.error });
+    }
+
     try {
+      // Limitar cantidad de dispositivos activos por usuario/restaurante.
+      const [totalResult, existingResult] = await Promise.all([
+        notificationsRoutesDb.countActivePushSubscriptions(
+          req.restaurantId,
+          req.user.id,
+        ),
+        notificationsRoutesDb.countActivePushSubscriptions(
+          req.restaurantId,
+          req.user.id,
+          validation.data.endpoint,
+        ),
+      ]);
+
+      if (totalResult.error) {
+        if (isNotificationsSchemaMissing(totalResult.error)) {
+          return sendSchemaNotReady(res);
+        }
+        throw totalResult.error;
+      }
+      if (existingResult.error) {
+        if (isNotificationsSchemaMissing(existingResult.error)) {
+          return sendSchemaNotReady(res);
+        }
+        throw existingResult.error;
+      }
+
+      const alreadyRegistered = (existingResult.count ?? 0) > 0;
+      if (
+        !alreadyRegistered &&
+        (totalResult.count ?? 0) >= MAX_ACTIVE_STAFF_PUSH_SUBSCRIPTIONS
+      ) {
+        return res.status(429).json({
+          success: false,
+          error:
+            "Has alcanzado el máximo de dispositivos Push activos para este restaurante.",
+        });
+      }
+
       const now = new Date().toISOString();
       const userAgent = req.get("user-agent")?.slice(0, 300) ?? null;
 
-      const { data, error } = await supabaseAdmin
-        .from("staff_push_subscriptions")
-        .upsert(
-          {
-            restaurant_id: req.restaurantId,
-            user_id: req.user.id,
-            endpoint: validation.data.endpoint,
-            p256dh: validation.data.p256dh,
-            auth: validation.data.auth,
-            user_agent: userAgent,
-            is_active: true,
-            failed_count: 0,
-            last_error: null,
-            updated_at: now,
-          },
-          { onConflict: "restaurant_id,user_id,endpoint" },
-        )
-        .select("id")
-        .single();
+      const { data, error } =
+        await notificationsRoutesDb.upsertStaffPushSubscription({
+          restaurant_id: req.restaurantId,
+          user_id: req.user.id,
+          endpoint: validation.data.endpoint,
+          p256dh: validation.data.p256dh,
+          auth: validation.data.auth,
+          user_agent: userAgent,
+          is_active: true,
+          failed_count: 0,
+          last_error: null,
+          updated_at: now,
+        });
 
       if (error) {
         if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);
@@ -384,7 +548,11 @@ notificationsRouter.post(
 // DELETE /api/v1/notifications/push/subscribe
 notificationsRouter.delete(
   "/push/subscribe",
+  staffPushRateLimiter,
   async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    if (!requireNotificationsPermission(req, res)) return;
+
     const endpoint =
       typeof req.body?.endpoint === "string"
         ? req.body.endpoint.trim()
@@ -400,12 +568,13 @@ notificationsRouter.delete(
     }
 
     try {
-      const { error } = await supabaseAdmin
-        .from("staff_push_subscriptions")
-        .update({ is_active: false, updated_at: new Date().toISOString() })
-        .eq("restaurant_id", req.restaurantId)
-        .eq("user_id", req.user.id)
-        .eq("endpoint", endpoint);
+      const { error } =
+        await notificationsRoutesDb.deactivateStaffPushSubscription(
+          req.restaurantId,
+          req.user.id,
+          endpoint,
+          new Date().toISOString(),
+        );
 
       if (error) {
         if (isNotificationsSchemaMissing(error)) return sendSchemaNotReady(res);

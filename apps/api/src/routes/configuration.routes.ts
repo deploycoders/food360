@@ -742,9 +742,7 @@ configurationRouter.get("/", async (req, res) => {
     return sendError(
       res,
       500,
-      error instanceof Error
-        ? error.message
-        : "Error interno al cargar la configuración",
+      "Error interno al cargar la configuración",
     );
   }
 });

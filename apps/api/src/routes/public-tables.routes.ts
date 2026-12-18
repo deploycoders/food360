@@ -8,8 +8,18 @@ import {
   toPublicRestaurantData,
   type RestaurantPublicRow,
 } from "../lib/public-restaurant.js";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 
 export const publicTablesRouter: Router = Router();
+
+const publicTablesRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  message: "Demasiadas consultas de mesas. Inténtalo en unos segundos.",
+  keyGenerator: (req) => `public-tables:${resolveClientIp(req)}`,
+});
+
+publicTablesRouter.use(publicTablesRateLimiter);
 
 /** Matches `t_` + base64url from generateTablePublicCode(). */
 const TABLE_PUBLIC_CODE_PATTERN = /^t_[A-Za-z0-9_-]{8,32}$/;

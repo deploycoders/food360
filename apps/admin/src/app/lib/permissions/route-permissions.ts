@@ -4,6 +4,7 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   "/": "dashboard.view",
 
   "/orders": "orders.view",
+  "/sales": "sales.view",
   "/notifications": "orders.view",
 
   "/menu": "menu.view",

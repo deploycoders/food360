@@ -6,6 +6,8 @@ export const PERMISSIONS = [
   "orders.update",
   "orders.cancel",
 
+  "sales.view",
+
   "menu.view",
   "menu.create",
   "menu.update",

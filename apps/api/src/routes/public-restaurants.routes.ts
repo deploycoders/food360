@@ -8,8 +8,18 @@ import {
   sendSchemaError,
   toPublicResponse,
 } from "../lib/public-restaurant.js";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 
 export const publicRestaurantsRouter: Router = Router();
+
+const publicReadRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  message: "Demasiadas consultas públicas. Inténtalo en unos segundos.",
+  keyGenerator: (req) => `public-restaurants:${resolveClientIp(req)}`,
+});
+
+publicRestaurantsRouter.use(publicReadRateLimiter);
 
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 const RESERVED_SLUGS = new Set(["menu", "cart", "order", "r"]);
@@ -233,7 +243,7 @@ publicRestaurantsRouter.get("/:slug/menu", async (req, res) => {
       .eq("categories.is_active", true)
       .order("name", { ascending: true });
 
-    if (productsError?.code === "42703") {
+    if (productsError?.code === "42703" || productsError?.code === "PGRST204") {
       const fallbackResult = await supabaseAdmin
         .from("products")
         .select(baseProductColumns)

@@ -9,6 +9,11 @@ export function useLogout() {
   );
 
   const logout = async () => {
+    try {
+      window.localStorage.removeItem("food360.currentRestaurantId");
+    } catch {
+      // Ignorar fallo de almacenamiento local.
+    }
     await supabase.auth.signOut();
     window.location.href = "/login";
   };

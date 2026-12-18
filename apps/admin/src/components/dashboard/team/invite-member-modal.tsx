@@ -1,14 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import {
-  Check,
-  Copy,
-  ExternalLink,
-  LoaderCircle,
-  MessageCircle,
-  X,
-} from "lucide-react";
+import { Check, Copy, Link2, LoaderCircle, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -41,6 +34,7 @@ export function InviteMemberModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<TeamInvitationResult | null>(null);
+  const [copied, setCopied] = useState(false);
 
   if (!isOpen) return null;
 
@@ -51,6 +45,22 @@ export function InviteMemberModal({
     setRole("waiter");
     setError(null);
     setResult(null);
+    setCopied(false);
+  }
+
+  async function handleCopyLink() {
+    if (!result?.inviteUrl) return;
+
+    try {
+      await navigator.clipboard.writeText(result.inviteUrl);
+      setCopied(true);
+      toast.success("Enlace copiado al portapapeles.");
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      toast.error(
+        "No se pudo copiar automáticamente. Selecciona y copia el enlace manualmente.",
+      );
+    }
   }
 
   function handleClose() {
@@ -85,16 +95,8 @@ export function InviteMemberModal({
       const invitation = await onInvite(memberData);
 
       setResult(invitation);
-
-      if (invitation.accountAlreadyExists) {
-        toast.success("Miembro añadido al restaurante.");
-      } else if (invitation.emailSent) {
-        toast.success("Invitación enviada correctamente por correo.");
-      } else {
-        toast.warning(
-          "La invitación fue creada, pero no se pudo enviar el correo. Puedes compartir el enlace manualmente.",
-        );
-      }
+      setCopied(false);
+      toast.success("Enlace de invitación generado. Compártelo manualmente.");
     } catch (err) {
       const message =
         err instanceof Error
@@ -107,25 +109,6 @@ export function InviteMemberModal({
       setIsSubmitting(false);
     }
   }
-
-  async function copyInvitationLink() {
-    if (!result?.inviteUrl) return;
-
-    try {
-      await navigator.clipboard.writeText(result.inviteUrl);
-      toast.success("Enlace copiado al portapapeles.");
-    } catch {
-      toast.error(
-        "No se pudo copiar automáticamente. Selecciona el enlace y cópialo.",
-      );
-    }
-  }
-
-  const whatsappUrl = result?.inviteUrl
-    ? `https://wa.me/?text=${encodeURIComponent(
-        `Hola ${result.name}, te invito a unirte al equipo de Food360. Puedes activar tu cuenta desde este enlace: ${result.inviteUrl}`,
-      )}`
-    : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-overlay p-4 backdrop-blur-sm animate-in fade-in duration-150">
@@ -142,12 +125,12 @@ export function InviteMemberModal({
               id="invite-member-title"
               className="text-base font-bold text-foreground"
             >
-              {result ? "Invitación preparada" : "Invitar nuevo miembro"}
+              {result ? "Enlace de invitación listo" : "Invitar nuevo miembro"}
             </h2>
 
             <p className="mt-1 text-xs text-muted-foreground">
               {result
-                ? "Comparte el acceso con la persona invitada."
+                ? "Copia y comparte este enlace manualmente con la persona invitada."
                 : "Añade los datos y asigna un rol al miembro."}
             </p>
           </div>
@@ -168,31 +151,74 @@ export function InviteMemberModal({
           <div className="space-y-5 p-6">
             <div className="flex items-start gap-3 rounded-xl border border-border bg-muted/40 p-4">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-background">
-                <Check className="h-4 w-4 text-success" />
+                <Link2 className="h-4 w-4 text-accent" />
               </div>
 
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground">
-                  {result.accountAlreadyExists
-                    ? "Miembro añadido"
-                    : result.emailSent
-                      ? "Invitación enviada"
-                      : "Invitación creada"}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-foreground">
+                    Invitación creada
+                  </p>
+                  <span className="rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    Pendiente
+                  </span>
+                </div>
 
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {result.accountAlreadyExists
-                    ? "La cuenta existente se ha añadido al restaurante. Puede acceder con sus credenciales habituales."
-                    : result.emailSent
-                      ? `Se envió un correo a ${result.email} con el enlace para activar su cuenta.`
-                      : "La invitación se creó, pero el correo no pudo enviarse. Puedes copiar y compartir el enlace manualmente."}
+                  No enviamos correos automáticamente. Copia el enlace y
+                  compártelo manualmente por WhatsApp, Telegram u otro medio
+                  seguro con <strong className="text-foreground">{result.email}</strong>.
                 </p>
               </div>
             </div>
 
+            <div className="space-y-2">
+              <label
+                htmlFor="generated-invite-url"
+                className="block text-xs font-semibold text-foreground"
+              >
+                Enlace de invitación (uso único)
+              </label>
+
+              <div className="flex items-center gap-2">
+                <input
+                  id="generated-invite-url"
+                  type="text"
+                  readOnly
+                  value={result.inviteUrl}
+                  onFocus={(event) => event.currentTarget.select()}
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-input bg-muted/30 px-3 font-mono text-[11px] text-foreground outline-none focus:ring-2 focus:ring-ring"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-accent-foreground shadow-sm transition-opacity hover:opacity-90"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Copiado
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copiar
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                Por seguridad, este enlace no se guarda en el navegador y solo
+                se muestra ahora. Si lo pierdes, podrás generar uno nuevo desde
+                la lista de invitaciones.
+              </p>
+            </div>
+
             <div className="space-y-1">
               <p className="text-xs font-semibold text-foreground">
-                Datos del miembro
+                Datos de la invitación
               </p>
 
               <div className="rounded-xl border border-border p-3">
@@ -207,74 +233,23 @@ export function InviteMemberModal({
                 <p className="mt-2 text-xs text-muted-foreground">
                   Rol: {TEAM_ROLE_LABELS[result.role]}
                 </p>
+                {result.expiresAt && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Caduca el{" "}
+                    {new Date(result.expiresAt).toLocaleString("es", {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    })}
+                    .
+                  </p>
+                )}
               </div>
             </div>
-
-            {result.inviteUrl && (
-              <>
-                <div>
-                  <label
-                    htmlFor="invitation-link"
-                    className="mb-1.5 block text-xs font-semibold text-foreground"
-                  >
-                    Enlace de activación
-                  </label>
-
-                  <input
-                    id="invitation-link"
-                    type="text"
-                    readOnly
-                    value={result.inviteUrl}
-                    onFocus={(event) => event.currentTarget.select()}
-                    className="w-full rounded-xl border border-input bg-background px-3 py-2.5 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
-                  />
-
-                  <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
-                    Comparte este enlace únicamente con la persona invitada.
-                    {result.expiresAt && (
-                      <>
-                        {" "}
-                        Caduca el{" "}
-                        {new Date(result.expiresAt).toLocaleString("es-VE", {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                        })}
-                        .
-                      </>
-                    )}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => void copyInvitationLink()}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                  >
-                    <Copy className="h-4 w-4" />
-                    Copiar enlace
-                  </button>
-
-                  {whatsappUrl && (
-                    <a
-                      href={whatsappUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-opacity hover:opacity-90"
-                    >
-                      <MessageCircle className="h-4 w-4" />
-                      WhatsApp
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-              </>
-            )}
 
             <button
               type="button"
               onClick={handleClose}
-              className="h-10 w-full rounded-lg border border-border px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+              className="h-10 w-full cursor-pointer rounded-lg border border-border px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
             >
               Listo
             </button>
@@ -403,7 +378,7 @@ export function InviteMemberModal({
                     Preparando...
                   </>
                 ) : (
-                  "Generar invitación"
+                  "Generar enlace"
                 )}
               </button>
             </div>

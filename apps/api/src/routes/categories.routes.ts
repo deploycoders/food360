@@ -4,6 +4,13 @@ import { hasPermission } from "@food360/types";
 
 export const categoriesRouter: Router = Router();
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value.trim());
+}
+
 interface CategoryBody {
   name?: unknown;
   sort_order?: unknown;
@@ -202,6 +209,13 @@ categoriesRouter.patch("/:id", async (req: Request, res: Response) => {
     });
   }
 
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid category id",
+    });
+  }
+
   const payload: Record<string, unknown> = {};
 
   if ("name" in body) {
@@ -305,6 +319,13 @@ categoriesRouter.patch("/:id/status", async (req: Request, res: Response) => {
     });
   }
 
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid category id",
+    });
+  }
+
   if (typeof is_active !== "boolean") {
     return res.status(400).json({
       success: false,
@@ -363,6 +384,13 @@ categoriesRouter.delete("/:id", async (req: Request, res: Response) => {
     return res.status(403).json({
       success: false,
       error: "You do not have permission to manage categories",
+    });
+  }
+
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid category id",
     });
   }
 

@@ -6,43 +6,169 @@ import { randomBytes } from "crypto";
 
 export const tablesRouter: Router = Router();
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value.trim());
+}
+
 function generateTablePublicCode(): string {
   return `t_${randomBytes(8).toString("base64url")}`;
 }
 
-function getErrorMessage(error: unknown, fallback: string): string {
-  return error && typeof error === "object" && "message" in error && typeof error.message === "string"
-    ? error.message
-    : fallback;
-}
+const SAFE_TABLE_ORDER_SELECT =
+  "id, restaurant_id, customer_id, table_id, table_session_id, public_order_code, origin, status, payment_method, payment_receipt_url, total_amount, currency_snapshot, customer_name_snapshot, customer_phone_snapshot, delivery_address, delivery_instructions, scheduled_for, created_at, updated_at, customers(id, full_name, phone), order_items(id, order_id, product_id, product_name, quantity, unit_price)";
+
+export const tablesDb = {
+  listTablesByRestaurant: async (restaurantId: string) =>
+    supabaseAdmin
+      .from("tables")
+      .select("*")
+      .eq("restaurant_id", restaurantId)
+      .order("table_number", { ascending: true }),
+
+  listOpenSessionsByRestaurant: async (restaurantId: string) =>
+    supabaseAdmin
+      .from("table_sessions")
+      .select(
+        "id, restaurant_id, table_id, status, opened_at, closed_at, created_at, updated_at",
+      )
+      .eq("restaurant_id", restaurantId)
+      .eq("status", "OPEN"),
+
+  listOrdersBySessions: async (restaurantId: string, sessionIds: string[]) =>
+    supabaseAdmin
+      .from("orders")
+      .select(SAFE_TABLE_ORDER_SELECT)
+      .eq("restaurant_id", restaurantId)
+      .in("table_session_id", sessionIds)
+      .order("created_at", { ascending: true }),
+
+  findTableInRestaurant: async (tableId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("tables")
+      .select("id, table_number")
+      .eq("id", tableId)
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle(),
+
+  findOpenSessionForTable: async (tableId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("table_sessions")
+      .select(
+        "id, restaurant_id, table_id, status, opened_at, closed_at, created_at, updated_at",
+      )
+      .eq("restaurant_id", restaurantId)
+      .eq("table_id", tableId)
+      .eq("status", "OPEN")
+      .maybeSingle(),
+
+  listOrdersForSession: async (restaurantId: string, sessionId: string) =>
+    supabaseAdmin
+      .from("orders")
+      .select(SAFE_TABLE_ORDER_SELECT)
+      .eq("restaurant_id", restaurantId)
+      .eq("table_session_id", sessionId)
+      .order("created_at", { ascending: true }),
+
+  openTableSession: async (
+    restaurantId: string,
+    tableId: string,
+    userId: string,
+  ) =>
+    supabaseAdmin.rpc("open_table_session", {
+      p_restaurant_id: restaurantId,
+      p_table_id: tableId,
+      p_user_id: userId,
+    }),
+
+  closeTableSession: async (
+    restaurantId: string,
+    tableId: string,
+    userId: string,
+  ) =>
+    supabaseAdmin.rpc("close_table_session", {
+      p_restaurant_id: restaurantId,
+      p_table_id: tableId,
+      p_user_id: userId,
+    }),
+
+  createTable: async (
+    restaurantId: string,
+    tableNumber: number,
+    publicCode: string,
+  ) =>
+    supabaseAdmin
+      .from("tables")
+      .insert({
+        restaurant_id: restaurantId,
+        table_number: tableNumber,
+        public_code: publicCode,
+      })
+      .select("*")
+      .single(),
+
+  updateTableNumber: async (
+    tableId: string,
+    restaurantId: string,
+    tableNumber: number,
+  ) =>
+    supabaseAdmin
+      .from("tables")
+      .update({ table_number: tableNumber })
+      .eq("id", tableId)
+      .eq("restaurant_id", restaurantId)
+      .select("*")
+      .maybeSingle(),
+
+  hasSessionsHistory: async (tableId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("table_sessions")
+      .select("id")
+      .eq("restaurant_id", restaurantId)
+      .eq("table_id", tableId)
+      .limit(1),
+
+  hasOrdersHistory: async (tableId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("orders")
+      .select("id")
+      .eq("restaurant_id", restaurantId)
+      .eq("table_id", tableId)
+      .limit(1),
+
+  deleteTableInRestaurant: async (tableId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("tables")
+      .delete()
+      .eq("id", tableId)
+      .eq("restaurant_id", restaurantId),
+};
 
 tablesRouter.get("/", async (req: Request, res: Response) => {
+  if (!hasPermission(req.userRole, "tables.view")) {
+    return res.status(403).json({
+      success: false,
+      error: "No tienes permiso para consultar mesas",
+    });
+  }
+
   const restaurant_id = req.restaurantId;
 
   try {
-    const { data: tables, error } = await supabaseAdmin
-      .from("tables")
-      .select("*")
-      .eq("restaurant_id", restaurant_id)
-      .order("table_number", { ascending: true });
+    const { data: tables, error } =
+      await tablesDb.listTablesByRestaurant(restaurant_id);
 
     if (error) throw error;
 
-    const { data: sessions, error: sessionsError } = await supabaseAdmin
-      .from("table_sessions")
-      .select("id, restaurant_id, table_id, status, opened_at, closed_at, created_at, updated_at")
-      .eq("restaurant_id", restaurant_id)
-      .eq("status", "OPEN");
+    const { data: sessions, error: sessionsError } =
+      await tablesDb.listOpenSessionsByRestaurant(restaurant_id);
     if (sessionsError) throw sessionsError;
 
     const sessionIds = (sessions ?? []).map((session) => session.id);
     const { data: orders, error: ordersError } = sessionIds.length
-      ? await supabaseAdmin
-          .from("orders")
-          .select("*, customers(id, full_name, phone), order_items(*)")
-          .eq("restaurant_id", restaurant_id)
-          .in("table_session_id", sessionIds)
-          .order("created_at", { ascending: true })
+      ? await tablesDb.listOrdersBySessions(restaurant_id, sessionIds)
       : { data: [], error: null };
     if (ordersError) throw ordersError;
 
@@ -58,10 +184,13 @@ tablesRouter.get("/", async (req: Request, res: Response) => {
       ordersBySession.set(sessionId, sessionOrders);
     }
     const sessionByTable = new Map(
-      (sessions ?? []).map((session) => [session.table_id, {
-        ...session,
-        orders: ordersBySession.get(session.id) ?? [],
-      }]),
+      (sessions ?? []).map((session) => [
+        session.table_id,
+        {
+          ...session,
+          orders: ordersBySession.get(session.id) ?? [],
+        },
+      ]),
     );
 
     return res.json({
@@ -76,90 +205,121 @@ tablesRouter.get("/", async (req: Request, res: Response) => {
 
     return res.status(500).json({
       success: false,
-      error: getErrorMessage(error, "No se pudieron obtener las mesas"),
+      error: "No se pudieron obtener las mesas",
     });
   }
 });
 
 tablesRouter.get("/:id/session", async (req: Request, res: Response) => {
   if (!hasPermission(req.userRole, "tables.view")) {
-    return res.status(403).json({ success: false, error: "No tienes permiso para consultar mesas" });
+    return res
+      .status(403)
+      .json({ success: false, error: "No tienes permiso para consultar mesas" });
   }
   const restaurantId = req.restaurantId;
   const { id } = req.params;
 
-  try {
-    const { data: table, error: tableError } = await supabaseAdmin
-      .from("tables")
-      .select("id, table_number")
-      .eq("id", id)
-      .eq("restaurant_id", restaurantId)
-      .maybeSingle();
-    if (tableError) throw tableError;
-    if (!table) return res.status(404).json({ success: false, error: "Mesa no encontrada" });
+  if (!isValidUuid(id)) {
+    return res
+      .status(400)
+      .json({ success: false, error: "Identificador de mesa no válido" });
+  }
 
-    const { data: session, error: sessionError } = await supabaseAdmin
-      .from("table_sessions")
-      .select("id, restaurant_id, table_id, status, opened_at, closed_at, created_at, updated_at")
-      .eq("restaurant_id", restaurantId)
-      .eq("table_id", id)
-      .eq("status", "OPEN")
-      .maybeSingle();
+  try {
+    const { data: table, error: tableError } =
+      await tablesDb.findTableInRestaurant(id.trim(), restaurantId);
+    if (tableError) throw tableError;
+    if (!table)
+      return res
+        .status(404)
+        .json({ success: false, error: "Mesa no encontrada" });
+
+    const { data: session, error: sessionError } =
+      await tablesDb.findOpenSessionForTable(id.trim(), restaurantId);
     if (sessionError) throw sessionError;
 
     const { data: orders, error: ordersError } = session
-      ? await supabaseAdmin
-          .from("orders")
-          .select("*, customers(id, full_name, phone), order_items(*)")
-          .eq("restaurant_id", restaurantId)
-          .eq("table_session_id", session.id)
-          .order("created_at", { ascending: true })
+      ? await tablesDb.listOrdersForSession(restaurantId, session.id)
       : { data: [], error: null };
     if (ordersError) throw ordersError;
 
-    return res.json({ success: true, data: { table, session, orders: orders ?? [] } });
+    return res.json({
+      success: true,
+      data: { table, session, orders: orders ?? [] },
+    });
   } catch (error) {
     console.error("Error al consultar la sesión de mesa:", error);
-    return res.status(500).json({ success: false, error: "No se pudo consultar la sesión" });
+    return res
+      .status(500)
+      .json({ success: false, error: "No se pudo consultar la sesión" });
   }
 });
 
 tablesRouter.post("/:id/sessions", async (req: Request, res: Response) => {
   if (!hasPermission(req.userRole, "orders.create")) {
-    return res.status(403).json({ success: false, error: "No tienes permiso para abrir sesiones de mesa" });
+    return res.status(403).json({
+      success: false,
+      error: "No tienes permiso para abrir sesiones de mesa",
+    });
+  }
+  if (!isValidUuid(req.params.id)) {
+    return res
+      .status(400)
+      .json({ success: false, error: "Identificador de mesa no válido" });
   }
   try {
-    const { data, error } = await supabaseAdmin.rpc("open_table_session", {
-      p_restaurant_id: req.restaurantId,
-      p_table_id: req.params.id,
-      p_user_id: req.user.id,
-    });
+    const { data, error } = await tablesDb.openTableSession(
+      req.restaurantId,
+      req.params.id.trim(),
+      req.user.id,
+    );
     if (error) throw error;
     return res.status(200).json({ success: true, data });
   } catch (error) {
     console.error("Error al abrir sesión de mesa:", error);
-    return res.status(409).json({ success: false, error: "No se pudo abrir la sesión de mesa" });
+    return res
+      .status(409)
+      .json({ success: false, error: "No se pudo abrir la sesión de mesa" });
   }
 });
 
 tablesRouter.post("/:id/sessions/close", async (req: Request, res: Response) => {
   if (!hasPermission(req.userRole, "tables.manage")) {
-    return res.status(403).json({ success: false, error: "No tienes permiso para cerrar sesiones de mesa" });
+    return res.status(403).json({
+      success: false,
+      error: "No tienes permiso para cerrar sesiones de mesa",
+    });
+  }
+  if (!isValidUuid(req.params.id)) {
+    return res
+      .status(400)
+      .json({ success: false, error: "Identificador de mesa no válido" });
   }
   try {
-    const { data, error } = await supabaseAdmin.rpc("close_table_session", {
-      p_restaurant_id: req.restaurantId,
-      p_table_id: req.params.id,
-      p_user_id: req.user.id,
-    });
+    const { data, error } = await tablesDb.closeTableSession(
+      req.restaurantId,
+      req.params.id.trim(),
+      req.user.id,
+    );
     if (error) throw error;
     return res.json({ success: true, data });
   } catch (error) {
     console.error("Error al cerrar sesión de mesa:", error);
-    if (error && typeof error === "object" && "message" in error && typeof error.message === "string" && error.message.includes("SESSION_HAS_ACTIVE_ORDERS")) {
-      return res.status(409).json({ success: false, error: "Completa o cancela las comandas abiertas antes de liberar la mesa" });
+    if (
+      error &&
+      typeof error === "object" &&
+      "message" in error &&
+      typeof error.message === "string" &&
+      error.message.includes("SESSION_HAS_ACTIVE_ORDERS")
+    ) {
+      return res.status(409).json({
+        success: false,
+        error: "Completa o cancela las comandas abiertas antes de liberar la mesa",
+      });
     }
-    return res.status(409).json({ success: false, error: "No se pudo cerrar la sesión de mesa" });
+    return res
+      .status(409)
+      .json({ success: false, error: "No se pudo cerrar la sesión de mesa" });
   }
 });
 
@@ -168,7 +328,11 @@ tablesRouter.post(
   requireRole(["owner", "admin"]),
   async (req: Request, res: Response) => {
     const restaurant_id = req.restaurantId;
-    const { table_number } = req.body;
+    const body =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const { table_number } = body;
 
     if (
       typeof table_number !== "number" ||
@@ -182,15 +346,11 @@ tablesRouter.post(
     }
 
     try {
-      const { data: table, error } = await supabaseAdmin
-        .from("tables")
-        .insert({
-          restaurant_id,
-          table_number,
-          public_code: generateTablePublicCode(),
-        })
-        .select("*")
-        .single();
+      const { data: table, error } = await tablesDb.createTable(
+        restaurant_id,
+        table_number,
+        generateTablePublicCode(),
+      );
 
       if (error) throw error;
 
@@ -227,7 +387,19 @@ tablesRouter.patch(
   async (req: Request, res: Response) => {
     const restaurant_id = req.restaurantId;
     const { id } = req.params;
-    const { table_number } = req.body;
+
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Identificador de mesa no válido",
+      });
+    }
+
+    const body =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const { table_number } = body;
 
     if (
       typeof table_number !== "number" ||
@@ -241,17 +413,20 @@ tablesRouter.patch(
     }
 
     try {
-      const { data: table, error } = await supabaseAdmin
-        .from("tables")
-        .update({
-          table_number,
-        })
-        .eq("id", id)
-        .eq("restaurant_id", restaurant_id)
-        .select("*")
-        .single();
+      const { data: table, error } = await tablesDb.updateTableNumber(
+        id.trim(),
+        restaurant_id,
+        table_number,
+      );
 
       if (error) throw error;
+
+      if (!table) {
+        return res.status(404).json({
+          success: false,
+          error: "Mesa no encontrada",
+        });
+      }
 
       return res.json({
         success: true,
@@ -274,7 +449,7 @@ tablesRouter.patch(
 
       return res.status(500).json({
         success: false,
-        error: getErrorMessage(error, "No se pudo actualizar la mesa"),
+        error: "No se pudo actualizar la mesa",
       });
     }
   },
@@ -287,14 +462,17 @@ tablesRouter.delete(
     const restaurant_id = req.restaurantId;
     const { id } = req.params;
 
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Identificador de mesa no válido",
+      });
+    }
+
     try {
       // 1. Verificar que la mesa pertenece al restaurante
-      const { data: table, error: tableError } = await supabaseAdmin
-        .from("tables")
-        .select("id, table_number")
-        .eq("id", id)
-        .eq("restaurant_id", restaurant_id)
-        .maybeSingle();
+      const { data: table, error: tableError } =
+        await tablesDb.findTableInRestaurant(id.trim(), restaurant_id);
 
       if (tableError) throw tableError;
 
@@ -305,12 +483,8 @@ tablesRouter.delete(
         });
       }
 
-      const { data: sessions, error: sessionsError } = await supabaseAdmin
-        .from("table_sessions")
-        .select("id")
-        .eq("restaurant_id", restaurant_id)
-        .eq("table_id", id)
-        .limit(1);
+      const { data: sessions, error: sessionsError } =
+        await tablesDb.hasSessionsHistory(id.trim(), restaurant_id);
       if (sessionsError) throw sessionsError;
       if (sessions && sessions.length > 0) {
         return res.status(409).json({
@@ -320,12 +494,8 @@ tablesRouter.delete(
       }
 
       // Keep table identity while any order history still refers to it.
-      const { data: tableOrders, error: ordersError } = await supabaseAdmin
-        .from("orders")
-        .select("id")
-        .eq("restaurant_id", restaurant_id)
-        .eq("table_id", id)
-        .limit(1);
+      const { data: tableOrders, error: ordersError } =
+        await tablesDb.hasOrdersHistory(id.trim(), restaurant_id);
 
       if (ordersError) throw ordersError;
 
@@ -334,17 +504,16 @@ tablesRouter.delete(
           success: false,
           error: "No se puede eliminar una mesa que conserva pedidos históricos",
           data: {
-            table_id: id,
+            table_id: id.trim(),
           },
         });
       }
 
       // 3. Eliminar la mesa
-      const { error: deleteError } = await supabaseAdmin
-        .from("tables")
-        .delete()
-        .eq("id", id)
-        .eq("restaurant_id", restaurant_id);
+      const { error: deleteError } = await tablesDb.deleteTableInRestaurant(
+        id.trim(),
+        restaurant_id,
+      );
 
       if (deleteError) throw deleteError;
 
@@ -356,9 +525,21 @@ tablesRouter.delete(
     } catch (error: unknown) {
       console.error("Error eliminando mesa:", error);
 
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "23503"
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: "No se puede eliminar una mesa con registros asociados",
+        });
+      }
+
       return res.status(500).json({
         success: false,
-        error: getErrorMessage(error, "No se pudo eliminar la mesa"),
+        error: "No se pudo eliminar la mesa",
       });
     }
   },

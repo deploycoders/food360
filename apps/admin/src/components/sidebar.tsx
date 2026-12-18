@@ -16,6 +16,7 @@ import {
   Flame,
   X,
   Armchair,
+  TrendingUp,
 } from "lucide-react";
 import { useActiveOrdersCount } from "@/lib/hooks/use-active-orders-count";
 import { hasPermission, type AppRole, type Permission } from "@food360/types";
@@ -56,6 +57,12 @@ const navigation: NavSection[] = [
         href: "/orders",
         icon: ShoppingBag,
         permission: "orders.view",
+      },
+      {
+        label: "Ventas",
+        href: "/sales",
+        icon: TrendingUp,
+        permission: "sales.view",
       },
     ],
   },
@@ -132,11 +139,10 @@ export function Sidebar({ userRole = "admin", isOpen, onClose }: SidebarProps) {
     <>
       {/* Overlay móvil */}
       <div
-        className={`fixed inset-0 z-40 bg-black/60 backdrop-blur-sm transition-all duration-300 lg:hidden ${
-          isOpen
-            ? "pointer-events-auto opacity-100"
-            : "pointer-events-none opacity-0"
-        }`}
+        className={`fixed inset-0 z-40 bg-black/60 backdrop-blur-sm transition-all duration-300 lg:hidden ${isOpen
+          ? "pointer-events-auto opacity-100"
+          : "pointer-events-none opacity-0"
+          }`}
         onClick={onClose}
         aria-hidden="true"
       />
@@ -157,7 +163,7 @@ export function Sidebar({ userRole = "admin", isOpen, onClose }: SidebarProps) {
         aria-label="Navegación principal"
       >
         {/* Header Sidebar */}
-        <div className="flex items-center justify-between border-b border-border p-5">
+        <div className="flex h-16 shrink-0 items-center justify-between border-b border-border px-5">
           <Link
             href="/"
             onClick={onClose}
@@ -228,7 +234,7 @@ export function Sidebar({ userRole = "admin", isOpen, onClose }: SidebarProps) {
                       item.href === "/menu"
                         ? pathname === "/menu"
                         : pathname === item.href ||
-                          pathname.startsWith(`${item.href}/`);
+                        pathname.startsWith(`${item.href}/`);
 
                     return (
                       <Link
@@ -241,10 +247,9 @@ export function Sidebar({ userRole = "admin", isOpen, onClose }: SidebarProps) {
                           text-sm md:text-xs font-medium
                           transition-colors
 
-                          ${
-                            isActive
-                              ? "border border-border bg-muted font-semibold text-accent"
-                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                          ${isActive
+                            ? "border border-border bg-muted font-semibold text-accent"
+                            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                           }
                         `}
                       >
@@ -252,10 +257,9 @@ export function Sidebar({ userRole = "admin", isOpen, onClose }: SidebarProps) {
                           <Icon
                             className={`
                               h-4 w-4
-                              ${
-                                isActive
-                                  ? "text-accent"
-                                  : "text-muted-foreground"
+                              ${isActive
+                                ? "text-accent"
+                                : "text-muted-foreground"
                               }
                             `}
                           />

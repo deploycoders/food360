@@ -90,12 +90,9 @@ export interface TeamInvitationResult {
   name: string;
   role: InviteableTeamRole;
   accountAlreadyExists: boolean;
-  inviteUrl: string | null;
+  inviteUrl: string;
   expiresAt: string | null;
   status: "pending" | "accepted";
-  emailSent?: boolean;
-  emailSentAt?: string | null;
-  emailError?: string | null;
 }
 
 // ─────────────────────────────────────────────
@@ -122,8 +119,6 @@ export interface TeamInvitation {
   accepted_user_id: string | null;
   created_at: string;
   updated_at: string;
-  email_sent_at?: string | null;
-  email_error?: string | null;
 }
 
 // ─────────────────────────────────────────────
@@ -134,9 +129,7 @@ export interface RenewTeamInvitationResult {
   invitationId: string;
   inviteUrl: string;
   expiresAt: string;
-  emailSent?: boolean;
-  emailSentAt?: string | null;
-  emailError?: string | null;
+  status?: "pending";
 }
 
 // ─────────────────────────────────────────────
@@ -151,14 +144,18 @@ export interface AcceptTeamInvitationInput {
 export interface AcceptTeamInvitationResult {
   email: string;
   name: string;
-  restaurantId: string;
-  role: InviteableTeamRole;
+  restaurantId: string | null;
+  role: TeamRole;
+  invitationScope?: "restaurant_team" | "platform_owner";
+  requiresEmailVerification?: boolean;
+  alreadyAccepted?: boolean;
 }
 
 export interface ValidateTeamInvitationResult {
   email: string;
   name: string;
-  role: InviteableTeamRole;
+  role: TeamRole;
+  invitationScope?: "restaurant_team" | "platform_owner";
   expiresAt: string;
 }
 

@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { createHash } from "node:crypto";
 import { supabaseAdmin } from "@food360/database";
-import { createRateLimiter } from "../lib/rate-limiter.js";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 import {
   validateAndNormalizeOrderInput,
   executeCreatePublicOrder,
@@ -13,6 +13,7 @@ import {
 import {
   getVapidPublicKey,
   isWebPushConfigured,
+  validatePushEndpointDestination,
   validatePushSubscriptionInput,
 } from "../lib/web-push.js";
 
@@ -37,6 +38,28 @@ const publicPushRateLimiter = createRateLimiter({
   max: 20,
   message: "Demasiadas solicitudes de suscripción. Inténtalo más tarde.",
 });
+
+const publicOrderReadRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 60,
+  message: "Demasiadas consultas de seguimiento. Inténtalo en unos segundos.",
+  keyGenerator: (req) => `public-order-read:${resolveClientIp(req)}`,
+});
+
+const publicOrderStreamRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 15,
+  message: "Demasiadas conexiones de seguimiento en vivo.",
+  keyGenerator: (req) => `public-order-stream:${resolveClientIp(req)}`,
+});
+
+const MAX_ACTIVE_SSE_STREAMS_GLOBAL = 100;
+const MAX_ACTIVE_SSE_STREAMS_PER_ORDER = 5;
+const MAX_SSE_STREAM_DURATION_MS = 15 * 60_000;
+const MAX_ACTIVE_PUSH_SUBSCRIPTIONS_PER_ORDER = 5;
+
+let activeGlobalSseStreams = 0;
+const activeOrderSseStreams = new Map<string, number>();
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -251,7 +274,10 @@ publicOrdersRouter.get(
   },
 );
 
-publicOrdersRouter.get("/:id/status", async (req: Request, res: Response) => {
+publicOrdersRouter.get(
+  "/:id/status",
+  publicOrderReadRateLimiter,
+  async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
   const { id } = req.params;
   const token = req.get("x-order-tracking-token");
@@ -325,80 +351,151 @@ publicOrdersRouter.get("/:id/status", async (req: Request, res: Response) => {
   }
 });
 
-publicOrdersRouter.get("/:id/stream", async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const token = req.get("x-order-tracking-token");
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) ||
-    !token ||
-    !/^[A-Za-z0-9_-]{40,64}$/.test(token)
-  ) {
-    return res.status(404).json({ success: false, error: "Pedido no encontrado" });
-  }
+publicOrdersRouter.get(
+  "/:id/stream",
+  publicOrderStreamRateLimiter,
+  async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const token = req.get("x-order-tracking-token");
+    if (
+      !UUID_REGEX.test(id) ||
+      !token ||
+      !TRACKING_TOKEN_REGEX.test(token)
+    ) {
+      return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+    }
 
-  const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
-  const { data: order, error } = await supabaseAdmin
-    .from("orders")
-    .select("id, status, origin, updated_at")
-    .eq("id", id)
-    .eq("public_tracking_token_hash", tokenHash)
-    .maybeSingle();
+    const currentOrderStreams = activeOrderSseStreams.get(id) ?? 0;
+    if (
+      activeGlobalSseStreams >= MAX_ACTIVE_SSE_STREAMS_GLOBAL ||
+      currentOrderStreams >= MAX_ACTIVE_SSE_STREAMS_PER_ORDER
+    ) {
+      return res.status(429).json({
+        success: false,
+        error: "Demasiadas conexiones activas de seguimiento. Inténtalo más tarde.",
+      });
+    }
 
-  if (error || !order) {
-    return res.status(404).json({ success: false, error: "Pedido no encontrado" });
-  }
-
-  res.status(200);
-  res.set({
-    "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
-    "Content-Type": "text/event-stream; charset=utf-8",
-    "X-Accel-Buffering": "no",
-  });
-  res.flushHeaders();
-  const send = (value: { status: string | null; origin: string; updated_at: string }) => {
-    if (res.writableEnded || res.destroyed) return;
-    res.write(`event: status\ndata: ${JSON.stringify(value)}\n\n`);
-  };
-  send({ status: order.status, origin: order.origin, updated_at: order.updated_at });
-
-  const channel = supabaseAdmin
-    .channel(`public-order-tracking:${id}:${Date.now()}`)
-    .on(
-      "postgres_changes",
-      { event: "UPDATE", schema: "public", table: "orders", filter: `id=eq.${id}` },
-      (payload) => {
-        const next = payload.new as { status?: unknown; origin?: unknown; updated_at?: unknown };
-        if (
-          typeof next.status === "string" &&
-          typeof next.origin === "string" &&
-          typeof next.updated_at === "string"
-        ) {
-          send({ status: next.status, origin: next.origin, updated_at: next.updated_at });
-        }
-      },
-    );
-  channel.subscribe(async (status) => {
-    if (status === "SUBSCRIBED") {
-      const { data: latest } = await supabaseAdmin
+    try {
+      const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+      const { data: order, error } = await supabaseAdmin
         .from("orders")
-        .select("status, origin, updated_at")
+        .select("id, status, origin, updated_at")
         .eq("id", id)
         .eq("public_tracking_token_hash", tokenHash)
         .maybeSingle();
-      if (latest) send({ status: latest.status, origin: latest.origin, updated_at: latest.updated_at });
-    } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-      res.write("event: unavailable\ndata: {}\n\n");
-      res.end();
-    }
-  });
 
-  const heartbeat = setInterval(() => res.write(": keep-alive\n\n"), 20_000);
-  res.on("close", () => {
-    clearInterval(heartbeat);
-    void supabaseAdmin.removeChannel(channel);
-  });
-});
+      if (error || !order) {
+        return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      }
+
+      activeGlobalSseStreams += 1;
+      activeOrderSseStreams.set(id, (activeOrderSseStreams.get(id) ?? 0) + 1);
+
+      res.status(200);
+      res.set({
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "X-Accel-Buffering": "no",
+      });
+      res.flushHeaders();
+
+      const safeWrite = (chunk: string) => {
+        if (res.writableEnded || res.destroyed) return;
+        try {
+          res.write(chunk);
+        } catch {
+          cleanup();
+        }
+      };
+
+      const send = (value: { status: string | null; origin: string; updated_at: string }) => {
+        safeWrite(`event: status\ndata: ${JSON.stringify(value)}\n\n`);
+      };
+
+      let cleanedUp = false;
+      const channel = supabaseAdmin
+        .channel(`public-order-tracking:${id}:${Date.now()}`)
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "orders", filter: `id=eq.${id}` },
+          (payload) => {
+            const next = payload.new as { status?: unknown; origin?: unknown; updated_at?: unknown };
+            if (
+              typeof next.status === "string" &&
+              typeof next.origin === "string" &&
+              typeof next.updated_at === "string"
+            ) {
+              send({ status: next.status, origin: next.origin, updated_at: next.updated_at });
+            }
+          },
+        );
+
+      const heartbeat = setInterval(() => safeWrite(": keep-alive\n\n"), 20_000);
+      const maxDurationTimer = setTimeout(() => {
+        safeWrite("event: timeout\ndata: {}\n\n");
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      }, MAX_SSE_STREAM_DURATION_MS);
+
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        clearInterval(heartbeat);
+        clearTimeout(maxDurationTimer);
+        activeGlobalSseStreams = Math.max(0, activeGlobalSseStreams - 1);
+        const remaining = (activeOrderSseStreams.get(id) ?? 1) - 1;
+        if (remaining <= 0) activeOrderSseStreams.delete(id);
+        else activeOrderSseStreams.set(id, remaining);
+        void supabaseAdmin.removeChannel(channel);
+      };
+
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+
+      send({ status: order.status, origin: order.origin, updated_at: order.updated_at });
+
+      channel.subscribe(async (status) => {
+        if (cleanedUp) return;
+        if (status === "SUBSCRIBED") {
+          try {
+            const { data: latest } = await supabaseAdmin
+              .from("orders")
+              .select("status, origin, updated_at")
+              .eq("id", id)
+              .eq("public_tracking_token_hash", tokenHash)
+              .maybeSingle();
+            if (latest && !cleanedUp) {
+              send({ status: latest.status, origin: latest.origin, updated_at: latest.updated_at });
+            }
+          } catch (syncError) {
+            console.error("Error sincronizando estado inicial SSE:", syncError);
+          }
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          safeWrite("event: unavailable\ndata: {}\n\n");
+          cleanup();
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        }
+      });
+    } catch (error) {
+      console.error("Error iniciando stream SSE de pedido público:", error);
+      if (!res.headersSent) {
+        return res.status(503).json({
+          success: false,
+          error: "Seguimiento en vivo temporalmente no disponible",
+        });
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    }
+  },
+);
 
 publicOrdersRouter.post(
   "/:id/change-requests",
@@ -490,15 +587,18 @@ publicOrdersRouter.post(
       }
 
       // Validar integridad de artículos actuales vs solicitados, pertenencia al restaurante y disponibilidad.
-      const [{ data: currentOrderItems }, { data: catalogProducts, error: productsError }] =
-        await Promise.all([
-          publicOrdersDb.getOrderItems(verifiedOrder.id),
-          publicOrdersDb.getCatalogProducts(
-            verifiedOrder.restaurant_id,
-            Array.from(uniqueProductIds),
-          ),
-        ]);
+      const [
+        { data: currentOrderItems, error: currentOrderItemsError },
+        { data: catalogProducts, error: productsError },
+      ] = await Promise.all([
+        publicOrdersDb.getOrderItems(verifiedOrder.id),
+        publicOrdersDb.getCatalogProducts(
+          verifiedOrder.restaurant_id,
+          Array.from(uniqueProductIds),
+        ),
+      ]);
 
+      if (currentOrderItemsError) throw currentOrderItemsError;
       if (productsError) throw productsError;
 
       const productMap = new Map(
@@ -634,7 +734,7 @@ publicOrdersRouter.post(
         if (isNotificationsSchemaMissing(error)) {
           return res.status(503).json({
             success: false,
-            error: "La cancelación pública requiere aplicar la migración SQL pendiente.",
+            error: "La cancelación pública no está disponible temporalmente.",
           });
         }
         if (error.message?.includes("ORDER_NOT_FOUND") || error.message?.includes("INVALID_TRACKING_TOKEN")) {
@@ -666,23 +766,26 @@ publicOrdersRouter.post(
 
 publicOrdersRouter.get(
   "/:id/push-subscription",
+  publicOrderReadRateLimiter,
   async (req: Request, res: Response) => {
     res.set("Cache-Control", "no-store");
-    const order = await verifyPublicOrderAccess(
-      req.params.id,
-      req.get("x-order-tracking-token"),
-    );
-    if (!order) {
-      return res.status(404).json({ success: false, error: "Pedido no encontrado" });
-    }
-
-    const endpoint =
-      typeof req.query.endpoint === "string" ? req.query.endpoint.trim() : null;
 
     try {
+      const order = await verifyPublicOrderAccess(
+        req.params.id,
+        req.get("x-order-tracking-token"),
+      );
+      if (!order) {
+        return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      }
+
+      const endpoint =
+        typeof req.query.endpoint === "string" ? req.query.endpoint.trim() : null;
+
       let query = supabaseAdmin
         .from("order_push_subscriptions")
         .select("id", { count: "exact", head: true })
+        .eq("restaurant_id", order.restaurant_id)
         .eq("order_id", order.id)
         .eq("is_active", true);
 
@@ -695,7 +798,7 @@ publicOrdersRouter.get(
         if (isNotificationsSchemaMissing(error)) {
           return res.status(503).json({
             success: false,
-            error: "Las notificaciones Push requieren aplicar la migración SQL pendiente.",
+            error: "Las notificaciones Push no están disponibles temporalmente.",
           });
         }
         throw error;
@@ -730,29 +833,74 @@ publicOrdersRouter.post(
       });
     }
 
-    const order = await verifyPublicOrderAccess(
-      req.params.id,
-      req.get("x-order-tracking-token"),
-    );
-    if (!order) {
-      return res.status(404).json({ success: false, error: "Pedido no encontrado" });
-    }
-
-    if (order.status === "COMPLETED" || order.status === "CANCELLED") {
-      return res.status(409).json({
-        success: false,
-        error: "Este pedido ya finalizó y no admite nuevas suscripciones de avisos",
-      });
-    }
-
-    const validation = validatePushSubscriptionInput(
-      req.body?.subscription ?? req.body,
-    );
-    if (!validation.valid) {
-      return res.status(400).json({ success: false, error: validation.error });
-    }
-
     try {
+      const order = await verifyPublicOrderAccess(
+        req.params.id,
+        req.get("x-order-tracking-token"),
+      );
+      if (!order) {
+        return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      }
+
+      if (order.status === "COMPLETED" || order.status === "CANCELLED") {
+        return res.status(409).json({
+          success: false,
+          error: "Este pedido ya finalizó y no admite nuevas suscripciones de avisos",
+        });
+      }
+
+      const validation = validatePushSubscriptionInput(
+        req.body?.subscription ?? req.body,
+      );
+      if (!validation.valid) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const destinationCheck = await validatePushEndpointDestination(
+        validation.data.endpoint,
+      );
+      if (!destinationCheck.valid) {
+        return res.status(400).json({ success: false, error: destinationCheck.error });
+      }
+
+      // Evitar amplificación Push limitando dispositivos activos por pedido.
+      const [totalSubsResult, existingSubResult] = await Promise.all([
+        supabaseAdmin
+          .from("order_push_subscriptions")
+          .select("id", { count: "exact", head: true })
+          .eq("restaurant_id", order.restaurant_id)
+          .eq("order_id", order.id)
+          .eq("is_active", true),
+        supabaseAdmin
+          .from("order_push_subscriptions")
+          .select("id", { count: "exact", head: true })
+          .eq("restaurant_id", order.restaurant_id)
+          .eq("order_id", order.id)
+          .eq("endpoint", validation.data.endpoint)
+          .eq("is_active", true),
+      ]);
+
+      if (totalSubsResult.error) {
+        if (isNotificationsSchemaMissing(totalSubsResult.error)) {
+          return res.status(503).json({
+            success: false,
+            error: "Las notificaciones Push no están disponibles temporalmente.",
+          });
+        }
+        throw totalSubsResult.error;
+      }
+
+      const alreadyRegistered = (existingSubResult.count ?? 0) > 0;
+      if (
+        !alreadyRegistered &&
+        (totalSubsResult.count ?? 0) >= MAX_ACTIVE_PUSH_SUBSCRIPTIONS_PER_ORDER
+      ) {
+        return res.status(429).json({
+          success: false,
+          error: "Se alcanzó el máximo de dispositivos suscritos para este pedido.",
+        });
+      }
+
       const now = new Date().toISOString();
       const userAgent = req.get("user-agent")?.slice(0, 300) ?? null;
 
@@ -780,7 +928,7 @@ publicOrdersRouter.post(
         if (isNotificationsSchemaMissing(error)) {
           return res.status(503).json({
             success: false,
-            error: "Las notificaciones Push requieren aplicar la migración SQL pendiente.",
+            error: "Las notificaciones Push no están disponibles temporalmente.",
           });
         }
         throw error;
@@ -802,34 +950,37 @@ publicOrdersRouter.post(
 
 publicOrdersRouter.delete(
   "/:id/push-subscription",
+  publicPushRateLimiter,
   async (req: Request, res: Response) => {
     res.set("Cache-Control", "no-store");
-    const order = await verifyPublicOrderAccess(
-      req.params.id,
-      req.get("x-order-tracking-token"),
-    );
-    if (!order) {
-      return res.status(404).json({ success: false, error: "Pedido no encontrado" });
-    }
-
-    const endpoint =
-      typeof req.body?.endpoint === "string"
-        ? req.body.endpoint.trim()
-        : typeof req.query.endpoint === "string"
-          ? req.query.endpoint.trim()
-          : "";
-
-    if (!endpoint) {
-      return res.status(400).json({
-        success: false,
-        error: "Debes indicar el endpoint a cancelar",
-      });
-    }
 
     try {
+      const order = await verifyPublicOrderAccess(
+        req.params.id,
+        req.get("x-order-tracking-token"),
+      );
+      if (!order) {
+        return res.status(404).json({ success: false, error: "Pedido no encontrado" });
+      }
+
+      const endpoint =
+        typeof req.body?.endpoint === "string"
+          ? req.body.endpoint.trim()
+          : typeof req.query.endpoint === "string"
+            ? req.query.endpoint.trim()
+            : "";
+
+      if (!endpoint) {
+        return res.status(400).json({
+          success: false,
+          error: "Debes indicar el endpoint a cancelar",
+        });
+      }
+
       const { error } = await supabaseAdmin
         .from("order_push_subscriptions")
         .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq("restaurant_id", order.restaurant_id)
         .eq("order_id", order.id)
         .eq("endpoint", endpoint);
 
@@ -837,7 +988,7 @@ publicOrdersRouter.delete(
         if (isNotificationsSchemaMissing(error)) {
           return res.status(503).json({
             success: false,
-            error: "Las notificaciones Push requieren aplicar la migración SQL pendiente.",
+            error: "Las notificaciones Push no están disponibles temporalmente.",
           });
         }
         throw error;

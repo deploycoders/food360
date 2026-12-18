@@ -6,11 +6,8 @@ import {
   Check,
   Clock,
   Copy,
-  ExternalLink,
   Link2,
   LoaderCircle,
-  Mail,
-  MessageCircle,
   RefreshCw,
   ShieldCheck,
   UserRound,
@@ -21,7 +18,6 @@ import {
   TEAM_ROLE_LABELS,
   type TeamInvitation,
   type TeamInvitationStatus,
-  type RenewTeamInvitationResult,
 } from "@/types/team";
 
 import {
@@ -96,10 +92,11 @@ export function TeamInvitations({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [localRefreshVersion, setLocalRefreshVersion] = useState(0);
-
-  const [generatedLinks, setGeneratedLinks] = useState<
-    Record<string, RenewTeamInvitationResult>
+  // Enlaces generados en memoria únicamente para la sesión actual de la vista (nunca en almacenamiento persistente).
+  const [generatedLinksById, setGeneratedLinksById] = useState<
+    Record<string, { url: string; expiresAt: string }>
   >({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,6 +133,27 @@ export function TeamInvitations({
     };
   }, [refreshKey, localRefreshVersion]);
 
+  async function handleCopyLink(invitationId: string, url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(invitationId);
+      showTimedToast(
+        "Enlace copiado",
+        "success",
+        "Compártelo manualmente por WhatsApp, Telegram u otro medio seguro.",
+      );
+      window.setTimeout(() => {
+        setCopiedId((current) => (current === invitationId ? null : current));
+      }, 2500);
+    } catch {
+      showTimedToast(
+        "No se pudo copiar automáticamente",
+        "error",
+        "Selecciona y copia el enlace manualmente desde el campo.",
+      );
+    }
+  }
+
   async function handleGenerateLink(invitation: TeamInvitation) {
     if (busyId || !canManageInvitations) return;
 
@@ -149,11 +167,6 @@ export function TeamInvitations({
     try {
       const result = await renewTeamInvitationLink(invitation.id);
 
-      setGeneratedLinks((previous) => ({
-        ...previous,
-        [invitation.id]: result,
-      }));
-
       setInvitations((previous) =>
         previous.map((item) =>
           item.id === invitation.id
@@ -162,68 +175,34 @@ export function TeamInvitations({
                 status: "pending",
                 expires_at: result.expiresAt,
                 updated_at: new Date().toISOString(),
-                email_sent_at: result.emailSentAt,
-                email_error: result.emailError,
               }
             : item,
         ),
       );
 
-      let copied = false;
+      setGeneratedLinksById((previous) => ({
+        ...previous,
+        [invitation.id]: {
+          url: result.inviteUrl,
+          expiresAt: result.expiresAt,
+        },
+      }));
 
-      try {
-        await navigator.clipboard.writeText(result.inviteUrl);
-        copied = true;
-      } catch {
-        // El enlace seguirá disponible en la interfaz para copiarlo manualmente.
-      }
-
-      if (result.emailSent) {
-        showTimedToast(
-          "Invitación renovada y correo enviado",
-          "success",
-          copied
-            ? `Se envió un nuevo correo a ${invitation.email} y el enlace quedó copiado.`
-            : `Se envió un nuevo correo a ${invitation.email}. Puedes copiar el enlace desde la tarjeta.`,
-        );
-      } else {
-        showTimedToast(
-          "Enlace renovado, pero correo no enviado",
-          "warning",
-          result.emailError ??
-            (copied
-              ? "El enlace quedó copiado. Puedes compartirlo manualmente."
-              : "Puedes copiar el enlace desde la tarjeta y compartirlo manualmente."),
-        );
-      }
+      showTimedToast(
+        "Nuevo enlace generado",
+        "success",
+        "Copia el enlace y compártelo manualmente. El enlace anterior quedó invalidado.",
+      );
     } catch (err) {
       showTimedToast(
         "No se pudo generar el enlace",
         "error",
         err instanceof Error
           ? err.message
-          : "Ocurrió un error al renovar la invitación.",
+          : "Ocurrió un error al generar un nuevo enlace.",
       );
     } finally {
       setBusyId(null);
-    }
-  }
-
-  async function handleCopyLink(invitationId: string) {
-    const link = generatedLinks[invitationId]?.inviteUrl;
-
-    if (!link) return;
-
-    try {
-      await navigator.clipboard.writeText(link);
-
-      showTimedToast("Enlace copiado", "success");
-    } catch {
-      showTimedToast(
-        "No se pudo copiar el enlace",
-        "warning",
-        "Selecciona el enlace y cópialo manualmente.",
-      );
     }
   }
 
@@ -242,6 +221,13 @@ export function TeamInvitations({
 
       if (!confirmed) return;
 
+      setGeneratedLinksById((previous) => {
+        if (!previous[invitation.id]) return previous;
+        const next = { ...previous };
+        delete next[invitation.id];
+        return next;
+      });
+
       setInvitations((previous) =>
         previous.map((item) =>
           item.id === invitation.id
@@ -253,12 +239,6 @@ export function TeamInvitations({
             : item,
         ),
       );
-
-      setGeneratedLinks((previous) => {
-        const next = { ...previous };
-        delete next[invitation.id];
-        return next;
-      });
     } finally {
       setBusyId(null);
     }
@@ -277,7 +257,7 @@ export function TeamInvitations({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-muted/40">
-              <Mail className="h-4 w-4 text-muted-foreground" />
+              <Link2 className="h-4 w-4 text-muted-foreground" />
             </div>
 
             <h2 className="text-sm font-semibold text-foreground">
@@ -290,8 +270,9 @@ export function TeamInvitations({
           </div>
 
           <p className="mt-2 text-xs leading-5 text-muted-foreground">
-            Consulta invitaciones, comparte los enlaces de activación y controla
-            quién tiene acceso pendiente.
+            Genera enlaces seguros de uso único para compartirlos manualmente
+            por WhatsApp, Telegram u otro medio y controla su estado y
+            caducidad.
           </p>
         </div>
 
@@ -363,28 +344,23 @@ export function TeamInvitations({
           </h3>
 
           <p className="mx-auto mt-1 max-w-sm text-xs leading-5 text-muted-foreground">
-            Cuando invites a una persona que aún no tenga cuenta, su invitación
-            aparecerá aquí. Podrás volver a generar su enlace aunque cierres el
-            modal original.
+            Cuando invites a un miembro, su invitación aparecerá aquí. Podrás
+            generar un nuevo enlace para compartirlo manualmente o revocarla en
+            cualquier momento.
           </p>
         </div>
       ) : (
         /* Lista de invitaciones */
         <div className="space-y-3">
           {invitations.map((invitation) => {
-            const generated = generatedLinks[invitation.id];
             const isBusy = busyId === invitation.id;
             const expired = isExpired(invitation);
 
             const canGenerateLink =
               invitation.status === "pending" ||
               invitation.status === "expired";
-
-            const whatsappUrl = generated
-              ? `https://wa.me/?text=${encodeURIComponent(
-                  `Hola ${invitation.full_name}, te invito a unirte al equipo de Food360. Puedes continuar desde este enlace: ${generated.inviteUrl}`,
-                )}`
-              : null;
+            const generatedLink = generatedLinksById[invitation.id];
+            const isCopied = copiedId === invitation.id;
 
             return (
               <article
@@ -455,59 +431,49 @@ export function TeamInvitations({
                         <Link2 className="h-3.5 w-3.5" />
                       )}
 
-                      {expired ? "Renovar enlace" : "Generar enlace nuevo"}
+                      Generar nuevo enlace
                     </button>
                   )}
                 </div>
 
-                {/* Enlace generado durante esta sesión */}
-                {generated && (
-                  <div className="space-y-3 border-t border-border bg-muted/20 p-4">
-                    <div>
-                      <label
-                        htmlFor={`invitation-link-${invitation.id}`}
-                        className="mb-1.5 block text-xs font-semibold text-foreground"
-                      >
-                        Nuevo enlace de activación
-                      </label>
-
+                {generatedLink && canGenerateLink && (
+                  <div className="border-t border-border bg-muted/25 px-4 py-3">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                       <input
-                        id={`invitation-link-${invitation.id}`}
+                        type="text"
                         readOnly
-                        value={generated.inviteUrl}
+                        aria-label={`Enlace de invitación para ${invitation.email}`}
+                        value={generatedLink.url}
                         onFocus={(event) => event.currentTarget.select()}
-                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 font-mono text-[11px] text-foreground outline-none focus:ring-2 focus:ring-ring"
                       />
 
-                      <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
-                        Caduca: {formatDate(generated.expiresAt)}. Generar otro
-                        enlace invalidará este.
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleCopyLink(invitation.id)}
-                        className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                        onClick={() =>
+                          void handleCopyLink(invitation.id, generatedLink.url)
+                        }
+                        className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-opacity hover:opacity-90"
                       >
-                        <Copy className="h-3.5 w-3.5" />
-                        Copiar enlace
+                        {isCopied ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            Copiar enlace
+                          </>
+                        )}
                       </button>
-
-                      {whatsappUrl && (
-                        <a
-                          href={whatsappUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                          Compartir por WhatsApp
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
                     </div>
+
+                    <p className="mt-1.5 text-[11px] text-muted-foreground">
+                      Comparte este enlace manualmente (WhatsApp, Telegram, etc.).
+                      No se guarda en el navegador y dejará de mostrarse al salir
+                      de esta vista. Caduca: {formatDate(generatedLink.expiresAt)}.
+                    </p>
                   </div>
                 )}
 

@@ -1,4 +1,5 @@
 import { apiFetch, apiPublicFetch } from "@/lib/api-client";
+import { createClient } from "@/lib/supabase/client";
 
 import type {
   InviteTeamMemberInput,
@@ -155,4 +156,48 @@ export async function acceptTeamInvitation(
   );
 
   return unwrapResponse(response);
+}
+
+export async function acceptExistingTeamInvitation(
+  token: string,
+): Promise<AcceptTeamInvitationResult> {
+  const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (!apiBaseUrl) {
+    throw new Error("Falta configurar NEXT_PUBLIC_API_URL.");
+  }
+
+  const supabase = createClient();
+  const {
+    data: { session },
+    error: sessionError,
+  } = await supabase.auth.getSession();
+
+  if (sessionError || !session?.access_token) {
+    throw new Error("Debes iniciar sesión para aceptar esta invitación.");
+  }
+
+  const response = await fetch(
+    `${apiBaseUrl}/team/invitations/accept/existing`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ token }),
+      cache: "no-store",
+    },
+  );
+
+  const payload = (await response.json().catch(() => null)) as
+    | ApiResponse<AcceptTeamInvitationResult>
+    | null;
+
+  if (!response.ok || !payload) {
+    throw new Error(
+      payload?.error || "No se pudo aceptar la invitación con tu cuenta.",
+    );
+  }
+
+  return unwrapResponse(payload);
 }

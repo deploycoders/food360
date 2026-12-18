@@ -8,33 +8,37 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useRouter } from "next/navigation";
 
-import { normalizeCurrencyCode, type AppRole } from "@food360/types";
-import { createClient } from "@/lib/supabase/client";
+import {
+  normalizeCurrencyCode,
+  type AppRole,
+  type RestaurantStatus,
+} from "@food360/types";
 import { useAuth } from "@/context/AuthContext";
+import { getMyProfile, setActiveRestaurant } from "@/services/profile.service";
 
-interface Restaurant {
+export interface Restaurant {
   id: string;
   name: string;
   slug: string;
   currency: string | null;
+  status: RestaurantStatus;
+  role: AppRole;
 }
 
 interface RestaurantContextValue {
   restaurants: Restaurant[];
   currentRestaurant: Restaurant | null;
   restaurantId: string | null;
+  restaurantStatus: RestaurantStatus | null;
   currency: string | null;
   role: AppRole | null;
   loading: boolean;
+  switching: boolean;
   error: string | null;
-  selectRestaurant: (restaurantId: string) => void;
+  selectRestaurant: (restaurantId: string) => Promise<void>;
   updateCurrentRestaurantCurrency: (currency: string | null) => void;
-}
-
-interface MembershipRow {
-  role: string;
-  restaurants: Restaurant | Restaurant[] | null;
 }
 
 const RESTAURANT_STORAGE_KEY = "food360.currentRestaurantId";
@@ -42,14 +46,6 @@ const RESTAURANT_STORAGE_KEY = "food360.currentRestaurantId";
 const RestaurantContext = createContext<RestaurantContextValue | undefined>(
   undefined,
 );
-
-function getStoredRestaurantId(): string | null {
-  try {
-    return window.localStorage.getItem(RESTAURANT_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
 
 function storeRestaurantId(restaurantId: string | null): void {
   try {
@@ -63,19 +59,9 @@ function storeRestaurantId(restaurantId: string | null): void {
   }
 }
 
-function getJoinedRestaurant(
-  value: Restaurant | Restaurant[] | null,
-): Restaurant | null {
-  if (Array.isArray(value)) {
-    return value[0] ?? null;
-  }
-
-  return value;
-}
-
 export function RestaurantProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
   const { user, loading: authLoading } = useAuth();
-  // Supabase may replace the User object on token refresh while the identity stays the same.
   const userId = user?.id ?? null;
 
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
@@ -84,27 +70,57 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
   );
   const [role, setRole] = useState<AppRole | null>(null);
   const [loading, setLoading] = useState(true);
+  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selectRestaurant = useCallback(
-    (restaurantId: string) => {
+    async (restaurantId: string) => {
+      if (switching || restaurantId === currentRestaurant?.id) return;
+
       const selected = restaurants.find(
         (restaurant) => restaurant.id === restaurantId,
       );
 
-      // No se puede seleccionar un restaurante que no pertenezca
-      // a las membresías activas que devolvió Supabase.
+      // No se puede seleccionar un restaurante fuera de las membresías activas.
       if (!selected) return;
 
-      setCurrentRestaurant(selected);
+      setSwitching(true);
+      setError(null);
 
-      // Recuperar el rol correspondiente a esa membresía.
-      // La selección no modifica ni concede permisos.
-      void loadRoleForSelectedRestaurant(restaurantId);
+      try {
+        const result = await setActiveRestaurant(restaurantId);
+        const updatedRestaurant: Restaurant = {
+          id: result.restaurant.id,
+          name: result.restaurant.name,
+          slug: result.restaurant.slug,
+          currency: normalizeCurrencyCode(result.restaurant.currency),
+          status: result.restaurant.status,
+          role: result.role,
+        };
 
-      storeRestaurantId(restaurantId);
+        setCurrentRestaurant(updatedRestaurant);
+        setRole(result.role);
+        setRestaurants((prev) =>
+          prev.map((item) =>
+            item.id === updatedRestaurant.id ? updatedRestaurant : item,
+          ),
+        );
+        // Sincronizar caché de cliente desde la selección persistida en backend.
+        storeRestaurantId(updatedRestaurant.id);
+        router.refresh();
+      } catch (err) {
+        console.error("Error switching active restaurant:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "No se pudo cambiar el restaurante activo.",
+        );
+        throw err;
+      } finally {
+        setSwitching(false);
+      }
     },
-    [restaurants],
+    [currentRestaurant?.id, restaurants, router, switching],
   );
 
   const updateCurrentRestaurantCurrency = useCallback(
@@ -124,37 +140,6 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
     [currentRestaurant?.id],
   );
 
-  /**
-   * Consulta el rol de la membresía activa seleccionada.
-   * La consulta se limita al usuario autenticado y al restaurante
-   * que ya está en su lista de membresías activas.
-   */
-  async function loadRoleForSelectedRestaurant(restaurantId: string) {
-    if (!user) {
-      setRole(null);
-      return;
-    }
-
-    const supabase = createClient();
-
-    const { data, error: membershipError } = await supabase
-      .from("restaurant_members")
-      .select("role")
-      .eq("user_id", user.id)
-      .eq("restaurant_id", restaurantId)
-      .eq("is_active", true)
-      .maybeSingle();
-
-    if (membershipError || !data) {
-      console.error("Error loading selected restaurant role:", membershipError);
-
-      setRole(null);
-      return;
-    }
-
-    setRole(data.role as AppRole);
-  }
-
   useEffect(() => {
     if (authLoading) {
       setLoading(true);
@@ -171,57 +156,28 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
         setRestaurants([]);
         setCurrentRestaurant(null);
         setRole(null);
+        storeRestaurantId(null);
         setLoading(false);
-
         return;
       }
 
       try {
-        const supabase = createClient();
-
-        const { data, error: queryError } = await supabase
-          .from("restaurant_members")
-          .select(
-            `
-              role,
-              restaurants (
-                id,
-                name,
-                slug,
-                currency
-              )
-            `,
-          )
-          .eq("user_id", userId)
-          .eq("is_active", true)
-          .order("created_at", { ascending: true });
-
-        if (queryError) throw queryError;
+        // Fuente autoritativa: perfil y membresías resueltos en backend a partir
+        // de `profiles.active_restaurant_id` y `restaurant_members.is_active = true`.
+        const profile = await getMyProfile();
 
         if (cancelled) return;
 
-        const memberships = (data ?? []) as unknown as MembershipRow[];
-
-        const availableRestaurants: Restaurant[] = [];
-        const rolesByRestaurant = new Map<string, AppRole>();
-
-        for (const membership of memberships) {
-          const restaurant = getJoinedRestaurant(membership.restaurants);
-
-          if (!restaurant) continue;
-
-          // Evitar entradas duplicadas.
-          if (!availableRestaurants.some((item) => item.id === restaurant.id)) {
-            availableRestaurants.push({
-              id: restaurant.id,
-              name: restaurant.name,
-              slug: restaurant.slug,
-              currency: normalizeCurrencyCode(restaurant.currency),
-            });
-          }
-
-          rolesByRestaurant.set(restaurant.id, membership.role as AppRole);
-        }
+        const availableRestaurants: Restaurant[] = (
+          profile.memberships ?? []
+        ).map((membership) => ({
+          id: membership.restaurantId,
+          name: membership.restaurantName,
+          slug: membership.restaurantSlug,
+          currency: normalizeCurrencyCode(membership.currency),
+          status: membership.restaurantStatus,
+          role: membership.role,
+        }));
 
         setRestaurants(availableRestaurants);
 
@@ -232,19 +188,15 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // Restaurar la última selección si el usuario sigue
-        // teniendo una membresía activa para ese restaurante.
-        const storedRestaurantId = getStoredRestaurantId();
-
         const selectedRestaurant =
-          availableRestaurants.find(
-            (restaurant) => restaurant.id === storedRestaurantId,
-          ) ?? availableRestaurants[0];
+          (profile.activeRestaurantId
+            ? availableRestaurants.find(
+                (restaurant) => restaurant.id === profile.activeRestaurantId,
+              )
+            : undefined) ?? availableRestaurants[0];
 
         setCurrentRestaurant(selectedRestaurant);
-        setRole(rolesByRestaurant.get(selectedRestaurant.id) ?? null);
-
-        // Guardar una selección válida para próximas sesiones.
+        setRole(selectedRestaurant.role);
         storeRestaurantId(selectedRestaurant.id);
       } catch (err) {
         if (cancelled) return;
@@ -277,9 +229,11 @@ export function RestaurantProvider({ children }: { children: ReactNode }) {
         restaurants,
         currentRestaurant,
         restaurantId: currentRestaurant?.id ?? null,
+        restaurantStatus: currentRestaurant?.status ?? null,
         currency: currentRestaurant?.currency ?? null,
         role,
         loading,
+        switching,
         error,
         selectRestaurant,
         updateCurrentRestaurantCurrency,

@@ -14,6 +14,9 @@ export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
     "orders.update",
     "orders.cancel",
 
+    // Sales
+    "sales.view",
+
     // Menu
     "menu.view",
     "menu.create",
@@ -69,6 +72,9 @@ export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
     "orders.update",
     "orders.cancel",
 
+    // Sales
+    "sales.view",
+
     // Menu
     "menu.view",
     "menu.create",
@@ -121,6 +127,9 @@ export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
     "orders.view",
     "orders.create",
     "orders.update",
+
+    // Sales
+    "sales.view",
 
     // Customers
     "customers.view",

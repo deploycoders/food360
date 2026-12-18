@@ -19,6 +19,27 @@ interface ProductBody {
   deactivation_reason?: unknown;
 }
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value.trim());
+}
+
+function isSafeMediaUrl(value: string | null): boolean {
+  if (value === null) return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 2048) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
@@ -196,7 +217,7 @@ productsRouter.post("/", async (req: Request, res: Response) => {
     });
   }
 
-  if (categoryId !== null && typeof categoryId !== "string") {
+  if (categoryId !== null && !isValidUuid(categoryId)) {
     return res.status(400).json({
       success: false,
       error: "Invalid category_id",
@@ -212,6 +233,17 @@ productsRouter.post("/", async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       error: "Description and media fields must be strings or null",
+    });
+  }
+
+  if (
+    !isSafeMediaUrl(imageUrl) ||
+    !isSafeMediaUrl(glbUrl) ||
+    !isSafeMediaUrl(usdzUrl)
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: "Media URLs must use HTTPS or relative paths",
     });
   }
 
@@ -305,6 +337,13 @@ productsRouter.patch("/:id", async (req: Request, res: Response) => {
     });
   }
 
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid product id",
+    });
+  }
+
   const payload: Record<string, unknown> = {};
 
   if ("name" in body) {
@@ -319,14 +358,15 @@ productsRouter.patch("/:id", async (req: Request, res: Response) => {
   }
 
   if ("category_id" in body) {
-    if (body.category_id !== null && typeof body.category_id !== "string") {
+    if (body.category_id !== null && !isValidUuid(body.category_id)) {
       return res.status(400).json({
         success: false,
         error: "Invalid category_id",
       });
     }
 
-    payload.category_id = body.category_id;
+    payload.category_id =
+      typeof body.category_id === "string" ? body.category_id.trim() : null;
   }
 
   if ("description" in body) {
@@ -376,10 +416,10 @@ productsRouter.patch("/:id", async (req: Request, res: Response) => {
   }
 
   if ("image_url" in body) {
-    if (!isNullableString(body.image_url)) {
+    if (!isNullableString(body.image_url) || !isSafeMediaUrl(body.image_url)) {
       return res.status(400).json({
         success: false,
-        error: "image_url must be a string or null",
+        error: "image_url must be a valid HTTPS URL, relative path, or null",
       });
     }
 
@@ -387,10 +427,10 @@ productsRouter.patch("/:id", async (req: Request, res: Response) => {
   }
 
   if ("glb_url" in body) {
-    if (!isNullableString(body.glb_url)) {
+    if (!isNullableString(body.glb_url) || !isSafeMediaUrl(body.glb_url)) {
       return res.status(400).json({
         success: false,
-        error: "glb_url must be a string or null",
+        error: "glb_url must be a valid HTTPS URL, relative path, or null",
       });
     }
 
@@ -398,10 +438,10 @@ productsRouter.patch("/:id", async (req: Request, res: Response) => {
   }
 
   if ("usdz_url" in body) {
-    if (!isNullableString(body.usdz_url)) {
+    if (!isNullableString(body.usdz_url) || !isSafeMediaUrl(body.usdz_url)) {
       return res.status(400).json({
         success: false,
-        error: "usdz_url must be a string or null",
+        error: "usdz_url must be a valid HTTPS URL, relative path, or null",
       });
     }
 
@@ -521,10 +561,20 @@ productsRouter.patch(
       });
     }
 
-    if (!hasPermission(req.userRole, "menu.update")) {
+    if (
+      !hasPermission(req.userRole, "disponibility.manage") &&
+      !hasPermission(req.userRole, "menu.update")
+    ) {
       return res.status(403).json({
         success: false,
         error: "You do not have permission to update product availability",
+      });
+    }
+
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid product id",
       });
     }
 
@@ -587,6 +637,13 @@ productsRouter.delete("/:id", async (req: Request, res: Response) => {
     return res.status(403).json({
       success: false,
       error: "You do not have permission to delete products",
+    });
+  }
+
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid product id",
     });
   }
 

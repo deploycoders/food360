@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Mail, Users } from "lucide-react";
+import { Link2, Users } from "lucide-react";
 
 import type { TeamMember } from "@/types/team";
 import type { AppRole } from "@food360/types";
@@ -256,7 +256,7 @@ export default function TeamPage() {
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Mail className="h-4 w-4" />
+            <Link2 className="h-4 w-4" />
             Invitaciones
           </button>
         </div>

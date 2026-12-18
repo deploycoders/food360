@@ -21,6 +21,8 @@ export const ROLE_KDS_BACK_ROUTE: Record<AppRole, string> = {
   chef: "/menu",
 };
 
+const SAFE_INVITE_PATH_PATTERN = /^\/invite\/[A-Za-z0-9_-]{24,256}$/;
+
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({
     request: {
@@ -65,6 +67,8 @@ export async function proxy(request: NextRequest) {
   const isOnboardingRoute =
     path === "/onboarding" || path.startsWith("/onboarding/");
   const isInviteRoute = /^\/invite\/[^/]+$/.test(path);
+  const isSuperadminRoute =
+    path === "/superadmin" || path.startsWith("/superadmin/");
 
   const isPublicRoute =
     isLoginRoute ||
@@ -91,34 +95,74 @@ export async function proxy(request: NextRequest) {
   }
 
   // =========================================================
-  // 2. USUARIO AUTENTICADO
+  // 2. USUARIO AUTENTICADO — INVITACIONES
   // =========================================================
 
-  // Los enlaces de invitación se pueden abrir aunque el usuario
-  // aún no tenga una membresía activa.
   if (isInviteRoute) {
     return response;
   }
 
-  // Consultamos todas las membresías. No usamos limit(1), porque
-  // el usuario podría tener varias y alguna podría estar inactiva.
-  const { data: memberships, error: membershipError } = await supabase
-    .from("restaurant_members")
-    .select("role, restaurant_id, is_active")
-    .eq("user_id", user.id);
+  if (isLoginRoute) {
+    const requestedRedirect = request.nextUrl.searchParams.get("redirectTo");
+    if (requestedRedirect && SAFE_INVITE_PATH_PATTERN.test(requestedRedirect)) {
+      return NextResponse.redirect(new URL(requestedRedirect, request.url));
+    }
+  }
 
-  // ---------------------------------------------------------
-  // ERROR AL CONSULTAR MEMBRESÍAS
-  // ---------------------------------------------------------
+  // =========================================================
+  // 3. IDENTIDAD DE PLATAFORMA (INDEPENDIENTE DE RESTAURANTES)
+  // =========================================================
 
-  if (membershipError) {
+  const { data: platformAdminRow } = await supabase
+    .from("platform_admins")
+    .select("role, is_active")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  const isSuperadmin = Boolean(
+    platformAdminRow &&
+      platformAdminRow.is_active === true &&
+      platformAdminRow.role === "superadmin",
+  );
+
+  if (isSuperadminRoute) {
+    if (isSuperadmin) {
+      return response;
+    }
+
+    // Usuario autenticado sin rol de plataforma: nunca puede entrar a /superadmin.
+    return NextResponse.redirect(new URL("/", request.url));
+  }
+
+  // En /login, un Superadmin va directamente a /superadmin.
+  if (isLoginRoute && isSuperadmin) {
+    return NextResponse.redirect(new URL("/superadmin", request.url));
+  }
+
+  // =========================================================
+  // 4. MEMBRESÍAS DE RESTAURANTE Y RESTAURANTE ACTIVO
+  // =========================================================
+
+  const [membershipsResult, profileResult] = await Promise.all([
+    supabase
+      .from("restaurant_members")
+      .select("role, restaurant_id, is_active, created_at, id")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
+    supabase
+      .from("profiles")
+      .select("active_restaurant_id")
+      .eq("id", user.id)
+      .maybeSingle(),
+  ]);
+
+  if (membershipsResult.error) {
     console.error(
       "Error verificando las membresías del usuario:",
-      membershipError,
+      membershipsResult.error,
     );
 
-    // Permitimos que login/onboarding muestren el estado correspondiente.
-    // Las rutas de negocio siguen bloqueadas hasta poder verificar acceso.
     if (isLoginRoute || isOnboardingRoute) {
       return response;
     }
@@ -129,19 +173,23 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
-  const activeMembership = (memberships ?? []).find(
+  const memberships = membershipsResult.data ?? [];
+  const activeMemberships = memberships.filter(
     (membership) => membership.is_active,
   );
 
   // ---------------------------------------------------------
-  // USUARIO SIN NINGUNA MEMBRESÍA
+  // USUARIO SIN MEMBRESÍAS ACTIVAS
   // ---------------------------------------------------------
 
-  if (!activeMembership) {
-    const hasInactiveMembership = (memberships ?? []).length > 0;
+  if (activeMemberships.length === 0) {
+    // Superadmin sin membresías de restaurante: nunca forzar onboarding.
+    if (isSuperadmin) {
+      return NextResponse.redirect(new URL("/superadmin", request.url));
+    }
 
-    // Tiene registros de membresía, pero ninguno está activo.
-    // No debe crear un restaurante nuevo para saltarse la desactivación.
+    const hasInactiveMembership = memberships.length > 0;
+
     if (hasInactiveMembership) {
       if (isLoginRoute) {
         return response;
@@ -153,23 +201,33 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(redirectUrl);
     }
 
-    // No tiene ninguna membresía: onboarding es la ruta permitida.
     if (isOnboardingRoute) {
       return response;
     }
 
-    // Incluye /login: quien ya inició sesión y no tiene restaurante
-    // debe continuar con el onboarding, no quedarse en el login.
     return NextResponse.redirect(new URL("/onboarding", request.url));
   }
 
-  // =========================================================
-  // 3. USUARIO CON MEMBRESÍA ACTIVA
-  // =========================================================
+  // ---------------------------------------------------------
+  // RESOLUCIÓN DETERMINÍSTICA DEL RESTAURANTE ACTIVO
+  // ---------------------------------------------------------
+
+  const profileActiveRestaurantId =
+    !profileResult.error &&
+    typeof profileResult.data?.active_restaurant_id === "string"
+      ? profileResult.data.active_restaurant_id
+      : null;
+
+  const activeMembership =
+    (profileActiveRestaurantId
+      ? activeMemberships.find(
+          (membership) =>
+            membership.restaurant_id === profileActiveRestaurantId,
+        )
+      : undefined) ?? activeMemberships[0];
 
   const role = activeMembership.role as AppRole;
 
-  // Si ya tiene restaurante, no necesita crear otro desde onboarding.
   if (isOnboardingRoute || isLoginRoute) {
     return NextResponse.redirect(
       new URL(ROLE_DEFAULT_REDIRECT[role], request.url),
@@ -177,7 +235,7 @@ export async function proxy(request: NextRequest) {
   }
 
   // =========================================================
-  // 4. VALIDAR PERMISOS DE RUTA
+  // 5. VALIDAR PERMISOS DE RUTA DEL RESTAURANTE ACTIVO
   // =========================================================
 
   const requiredPermission: Permission | undefined = ROUTE_PERMISSIONS[path];

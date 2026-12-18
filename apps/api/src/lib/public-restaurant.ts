@@ -57,6 +57,7 @@ export async function findPublishedRestaurant(
     .select(FULL_PUBLIC_SELECT)
     .eq(column, value)
     .eq("public_page_published", true)
+    .eq("status", "active")
     .maybeSingle();
   if (!result.error || !isSchemaNotReady(result.error.code)) {
     return result as unknown as FindPublishedRestaurantResult;
@@ -66,6 +67,7 @@ export async function findPublishedRestaurant(
     .select(FALLBACK_PUBLIC_SELECT)
     .eq(column, value)
     .eq("public_page_published", true)
+    .eq("status", "active")
     .maybeSingle();
   return fallback as unknown as FindPublishedRestaurantResult;
 }

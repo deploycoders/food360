@@ -58,12 +58,27 @@ export default function LoginPage() {
         return;
       }
 
-      // Consultamos todas las membresías para no confundir una
-      // membresía inactiva con un usuario que nunca tuvo restaurante.
-      const { data: memberships, error: membershipError } = await supabase
-        .from("restaurant_members")
-        .select("role, is_active")
-        .eq("user_id", data.user.id);
+      // Consultamos membresías, perfil y rol de plataforma (independientes).
+      const [membershipsRes, profileRes, platformAdminRes] = await Promise.all([
+        supabase
+          .from("restaurant_members")
+          .select("restaurant_id, role, is_active, created_at, id")
+          .eq("user_id", data.user.id)
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true }),
+        supabase
+          .from("profiles")
+          .select("active_restaurant_id")
+          .eq("id", data.user.id)
+          .maybeSingle(),
+        supabase
+          .from("platform_admins")
+          .select("role, is_active")
+          .eq("user_id", data.user.id)
+          .maybeSingle(),
+      ]);
+
+      const { data: memberships, error: membershipError } = membershipsRes;
 
       if (membershipError) {
         console.error("Error verificando membresías:", membershipError);
@@ -71,9 +86,74 @@ export default function LoginPage() {
         return;
       }
 
-      const activeMembership = (memberships ?? []).find(
+      const isSuperadmin = Boolean(
+        !platformAdminRes.error &&
+          platformAdminRes.data &&
+          platformAdminRes.data.is_active === true &&
+          platformAdminRes.data.role === "superadmin",
+      );
+
+      const activeMemberships = (memberships ?? []).filter(
         (membership) => membership.is_active,
       );
+
+      const profileActiveRestaurantId =
+        !profileRes.error &&
+        typeof profileRes.data?.active_restaurant_id === "string"
+          ? profileRes.data.active_restaurant_id
+          : null;
+
+      const activeMembership =
+        (profileActiveRestaurantId
+          ? activeMemberships.find(
+              (membership) =>
+                membership.restaurant_id === profileActiveRestaurantId,
+            )
+          : undefined) ?? activeMemberships[0];
+
+      const rawCookieRedirect = getCookie("redirectTo");
+      const queryRedirect = new URLSearchParams(window.location.search).get(
+        "redirectTo",
+      );
+
+      let requestedRedirect = queryRedirect;
+
+      if (!requestedRedirect && rawCookieRedirect) {
+        try {
+          requestedRedirect = decodeURIComponent(rawCookieRedirect);
+        } catch {
+          requestedRedirect = rawCookieRedirect;
+        }
+      }
+
+      const isSafeInviteRedirect =
+        !!requestedRedirect &&
+        requestedRedirect.startsWith("/") &&
+        !requestedRedirect.startsWith("//") &&
+        /^\/invite\/[A-Za-z0-9_-]{24,256}$/.test(requestedRedirect);
+
+      // Si el usuario llegó desde un enlace de invitación válido, volvemos
+      // directamente al flujo de aceptación explícita aunque aún no tenga
+      // membresía activa (cuenta nueva verificada o membresía inactiva a reactivar).
+      if (isSafeInviteRedirect && requestedRedirect) {
+        deleteCookie("redirectTo");
+        window.location.replace(requestedRedirect);
+        return;
+      }
+
+      // Los Superadmins entran al panel de plataforma por defecto sin depender
+      // de membresías de restaurantes.
+      if (isSuperadmin) {
+        deleteCookie("redirectTo");
+        const safeSuperadminRedirect =
+          requestedRedirect &&
+          requestedRedirect.startsWith("/superadmin") &&
+          !requestedRedirect.startsWith("//")
+            ? requestedRedirect
+            : "/superadmin";
+        window.location.replace(safeSuperadminRedirect);
+        return;
+      }
 
       // El usuario tiene una sesión válida, pero todavía no pertenece
       // a ningún restaurante: debe ir al onboarding, no quedarse en login.
@@ -89,54 +169,14 @@ export default function LoginPage() {
           return;
         }
 
-        // Conservamos la vuelta al enlace de invitación si el usuario
-        // llegó al login desde /invite/[token].
-        const rawCookieRedirect = getCookie("redirectTo");
-        const queryRedirect = new URLSearchParams(window.location.search).get(
-          "redirectTo",
-        );
-
-        let requestedRedirect = queryRedirect;
-
-        if (rawCookieRedirect) {
-          try {
-            requestedRedirect = decodeURIComponent(rawCookieRedirect);
-          } catch {
-            requestedRedirect = rawCookieRedirect;
-          }
-        }
-
-        const isSafeInviteRedirect =
-          !!requestedRedirect &&
-          requestedRedirect.startsWith("/") &&
-          !requestedRedirect.startsWith("//") &&
-          /^\/invite\/[^/]+$/.test(requestedRedirect);
-
         deleteCookie("redirectTo");
 
-        window.location.replace(
-          isSafeInviteRedirect ? requestedRedirect! : "/onboarding",
-        );
+        window.location.replace("/onboarding");
 
         return;
       }
 
       // A partir de aquí, el usuario sí tiene una membresía activa.
-      const rawCookieRedirect = getCookie("redirectTo");
-      const queryRedirect = new URLSearchParams(window.location.search).get(
-        "redirectTo",
-      );
-
-      let requestedRedirect = queryRedirect;
-
-      if (rawCookieRedirect) {
-        try {
-          requestedRedirect = decodeURIComponent(rawCookieRedirect);
-        } catch {
-          requestedRedirect = rawCookieRedirect;
-        }
-      }
-
       deleteCookie("redirectTo");
 
       let targetPath = "/orders";
@@ -150,11 +190,12 @@ export default function LoginPage() {
         targetPath = "/kds";
       }
 
-      // Solo aceptamos rutas internas; nunca URLs externas.
+      // Solo aceptamos rutas internas de restaurante; nunca URLs externas ni /superadmin.
       if (
         requestedRedirect &&
         requestedRedirect.startsWith("/") &&
-        !requestedRedirect.startsWith("//")
+        !requestedRedirect.startsWith("//") &&
+        !requestedRedirect.startsWith("/superadmin")
       ) {
         targetPath = requestedRedirect;
       }

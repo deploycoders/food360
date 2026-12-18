@@ -79,6 +79,31 @@ export async function apiFetch<T>(
   );
 }
 
+/**
+ * Llama a rutas autenticadas de plataforma/perfil (`/superadmin/*`, `/profile/*`)
+ * que NO dependen del restaurante activo ni envían `X-Food360-Restaurant-Id`.
+ */
+export async function apiPlatformFetch<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const supabase = createClient();
+  const {
+    data: { session },
+    error: sessionError,
+  } = await supabase.auth.getSession();
+
+  if (sessionError) {
+    throw new Error("No se pudo obtener la sesión de Supabase");
+  }
+
+  if (!session?.access_token) {
+    throw new Error("Debes iniciar sesión para continuar");
+  }
+
+  return requestApi<T>(path, options, session.access_token);
+}
+
 /** Calls API routes that authenticate a one-time token instead of a session. */
 export function apiPublicFetch<T>(
   path: string,

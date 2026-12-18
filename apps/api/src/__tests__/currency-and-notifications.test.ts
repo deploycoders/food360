@@ -23,6 +23,7 @@ import {
 } from "../lib/notifications.service.js";
 import {
   validatePushSubscriptionInput,
+  webPushDns,
   webPushTransport,
 } from "../lib/web-push.js";
 import { createServer } from "../server.js";
@@ -63,6 +64,9 @@ describe("Web Push validation & Outbox notification processing", () => {
 
   beforeEach(() => {
     jest.restoreAllMocks();
+    jest.spyOn(webPushDns, "lookup").mockResolvedValue([
+      { address: "142.250.190.78", family: 4 },
+    ]);
     process.env.VAPID_PUBLIC_KEY = "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U";
     process.env.VAPID_PRIVATE_KEY = "mock-private-vapid-key-for-unit-tests";
     process.env.VAPID_SUBJECT = "mailto:soporte@food360.com";
@@ -244,6 +248,7 @@ describe("Web Push validation & Outbox notification processing", () => {
       "staff_push_subscriptions",
       "sub-expired",
       expect.objectContaining({ is_active: false }),
+      RESTAURANT_ID,
     );
     expect(recordAttemptSpy).toHaveBeenCalledTimes(2);
     expect(updateOutboxSpy).toHaveBeenCalledWith(

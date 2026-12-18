@@ -368,7 +368,7 @@ export const confirmRevokeTeamInvitation = async (
     icon: "warning",
     iconColor: "var(--accent)",
     title: "¿Revocar invitación?",
-    text: `La invitación enviada a ${email} dejará de funcionar. Si esta persona aún necesita acceder, tendrás que generar un enlace nuevo.`,
+    text: `El enlace de invitación para ${email} dejará de funcionar. Si esta persona aún necesita acceder, tendrás que generar un enlace nuevo.`,
     showCancelButton: true,
     confirmButtonText: "Revocar invitación",
     cancelButtonText: "Cancelar",

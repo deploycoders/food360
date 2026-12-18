@@ -1,7 +1,26 @@
 import { Router, type Request, type Response } from "express";
 import { supabaseAdmin } from "@food360/database";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 
 export const onboardingRouter: Router = Router();
+
+export const onboardingRateLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 5,
+  message:
+    "Demasiados intentos de creación de restaurante. Inténtalo nuevamente en unos minutos.",
+  keyGenerator: (req) => `onboarding:${resolveClientIp(req)}`,
+});
+
+const RESERVED_RESTAURANT_SLUGS = new Set([
+  "menu",
+  "cart",
+  "order",
+  "r",
+  "api",
+  "admin",
+  "superadmin",
+]);
 
 interface CreateRestaurantBody {
   fullName?: unknown;
@@ -22,7 +41,7 @@ async function getAuthenticatedUser(req: Request) {
 }
 
 function createRestaurantSlug(name: string, suffix?: number): string {
-  const base =
+  const normalized =
     name
       .normalize("NFKD")
       .replace(/[\u0300-\u036f]/g, "")
@@ -31,12 +50,17 @@ function createRestaurantSlug(name: string, suffix?: number): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 70) || "restaurante";
 
-  return suffix ? `${base}-${suffix}` : base;
+  const candidate = suffix ? `${normalized}-${suffix}` : normalized;
+  if (RESERVED_RESTAURANT_SLUGS.has(candidate) || candidate.length < 2) {
+    return `${normalized || "restaurante"}-${suffix ?? 1}`;
+  }
+  return candidate;
 }
 
 // POST /api/v1/onboarding/restaurant
 onboardingRouter.post(
   "/restaurant",
+  onboardingRateLimiter,
   async (
     req: Request<Record<string, string>, unknown, CreateRestaurantBody>,
     res: Response,

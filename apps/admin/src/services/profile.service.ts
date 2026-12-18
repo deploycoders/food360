@@ -1,6 +1,10 @@
-import { apiFetch } from "@/lib/api-client";
+import { apiPlatformFetch } from "@/lib/api-client";
 
-import type { UserProfile, UpdateUserProfileInput } from "@/types/profile";
+import type {
+  ActiveRestaurantSwitchResult,
+  UpdateUserProfileInput,
+  UserProfile,
+} from "@/types/profile";
 
 export const PROFILE_UPDATED_EVENT = "food360:profile-updated";
 
@@ -19,7 +23,9 @@ function unwrapResponse<T>(response: ApiResponse<T>): T {
 }
 
 export async function getMyProfile(): Promise<UserProfile> {
-  const response = await apiFetch<ApiResponse<UserProfile>>("/profile/me");
+  const response = await apiPlatformFetch<ApiResponse<UserProfile>>(
+    "/profile/me",
+  );
 
   return unwrapResponse(response);
 }
@@ -27,10 +33,13 @@ export async function getMyProfile(): Promise<UserProfile> {
 export async function updateMyProfile(
   input: UpdateUserProfileInput,
 ): Promise<UserProfile> {
-  const response = await apiFetch<ApiResponse<UserProfile>>("/profile/me", {
-    method: "PATCH",
-    body: JSON.stringify(input),
-  });
+  const response = await apiPlatformFetch<ApiResponse<UserProfile>>(
+    "/profile/me",
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
 
   return unwrapResponse(response);
 }
@@ -39,13 +48,26 @@ export async function uploadMyAvatar(file: File): Promise<UserProfile> {
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await apiFetch<ApiResponse<UserProfile>>(
+  const response = await apiPlatformFetch<ApiResponse<UserProfile>>(
     "/profile/me/avatar",
     {
       method: "PUT",
       body: formData,
     },
   );
+
+  return unwrapResponse(response);
+}
+
+export async function setActiveRestaurant(
+  restaurantId: string,
+): Promise<ActiveRestaurantSwitchResult> {
+  const response = await apiPlatformFetch<
+    ApiResponse<ActiveRestaurantSwitchResult>
+  >("/profile/active-restaurant", {
+    method: "PUT",
+    body: JSON.stringify({ restaurantId }),
+  });
 
   return unwrapResponse(response);
 }

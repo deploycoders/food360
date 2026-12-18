@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { supabaseAdmin } from "@food360/database";
 import { hasPermission, type AppRole, type Permission } from "@food360/types";
 
-import { sendTeamInvitationEmail } from "../services/mail.service.js";
+import { createRateLimiter, resolveClientIp } from "../lib/rate-limiter.js";
 
 export const teamRouter: Router = Router();
 
@@ -31,17 +31,24 @@ interface UpdateTeamMemberRoleBody {
   role?: unknown;
 }
 
-interface InvitationEmailDeliveryResult {
-  emailSent: boolean;
-  emailSentAt: string | null;
-  emailError: string | null;
-}
+const INVITATION_EXPIRY_DAYS = 7;
+
+// Formato estricto de correo: sin espacios ni comodines SQL (%, _ en dominios) ni caracteres de control.
+const STRICT_EMAIL_REGEX =
+  /^[a-z0-9.!#$&'*+/=?^`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+export const teamInvitationMutationLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 20,
+  message:
+    "Demasiadas operaciones de invitación. Espera unos minutos antes de intentar nuevamente.",
+  keyGenerator: (req) =>
+    `team-invite:${req.restaurantId ?? "none"}:${req.user?.id ?? resolveClientIp(req)}`,
+});
 
 // ─────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────
-
-const INVITATION_EXPIRY_DAYS = 7;
 
 function getRestaurantId(req: Request): string | null {
   return req.restaurantId ?? null;
@@ -79,6 +86,19 @@ function isUuid(value: string): boolean {
   );
 }
 
+function normalizeEmail(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isValidEmail(email: string): boolean {
+  return (
+    email.length > 0 &&
+    email.length <= 254 &&
+    !email.includes("%") &&
+    STRICT_EMAIL_REGEX.test(email)
+  );
+}
+
 function hashInvitationToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -97,108 +117,18 @@ function getInvitationUrl(token: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/invite/${token}`;
 }
 
-async function getAuthenticatedUserId(req: Request): Promise<string> {
-  const authorization = req.headers.authorization;
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-
-  if (!token) {
-    throw new Error("No se encontró el token de autenticación.");
-  }
-
-  const { data, error } = await supabaseAdmin.auth.getUser(token);
-
-  if (error || !data.user) {
-    throw new Error("No se pudo identificar al usuario autenticado.");
-  }
-
-  return data.user.id;
+function canManageInvitationRole(
+  actorRole: AppRole,
+  targetRole: string,
+): boolean {
+  if (targetRole === "owner") return false;
+  if (targetRole === "admin") return actorRole === "owner";
+  return isAssignableRole(targetRole);
 }
 
-/**
- * Envía el correo y registra el resultado en team_invitations.
- *
- * La invitación se conserva aunque falle el envío para que
- * el administrador pueda compartir el enlace manualmente.
- */
-async function deliverInvitationEmail(
-  invitationId: string,
-  input: {
-    to: string;
-    name: string;
-    role: AssignableTeamRole;
-    inviteUrl: string;
-  },
-): Promise<InvitationEmailDeliveryResult> {
-  try {
-    await sendTeamInvitationEmail(input);
-
-    const emailSentAt = new Date().toISOString();
-
-    const { error } = await supabaseAdmin
-      .from("team_invitations")
-      .update({
-        email_sent_at: emailSentAt,
-        email_error: null,
-      })
-      .eq("id", invitationId);
-
-    if (error) {
-      console.error("Could not save invitation email status:", error);
-    }
-
-    return {
-      emailSent: true,
-      emailSentAt,
-      emailError: null,
-    };
-  } catch (error) {
-    console.error(
-      `Could not send team invitation email to ${input.to}:`,
-      error,
-    );
-
-    const emailError =
-      "No se pudo enviar el correo. La invitación sigue creada; puedes compartir el enlace manualmente o renovar el enlace para reintentar.";
-
-    const { error: updateError } = await supabaseAdmin
-      .from("team_invitations")
-      .update({
-        email_sent_at: null,
-        email_error: emailError,
-      })
-      .eq("id", invitationId);
-
-    if (updateError) {
-      console.error("Could not save invitation email error:", updateError);
-    }
-
-    return {
-      emailSent: false,
-      emailSentAt: null,
-      emailError,
-    };
-  }
-}
-
-// ─────────────────────────────────────────────
-// GET /api/v1/team
-// Listar miembros del restaurante
-// ─────────────────────────────────────────────
-
-teamRouter.get("/", async (req: Request, res: Response) => {
-  if (!requirePermission(req, res, "team.view")) return;
-
-  const restaurantId = getRestaurantId(req);
-
-  if (!restaurantId) {
-    return res.status(401).json({
-      success: false,
-      error: "No se pudo identificar el restaurante.",
-    });
-  }
-
-  try {
-    const { data: memberships, error: membersError } = await supabaseAdmin
+export const teamDb = {
+  listMembersByRestaurant: async (restaurantId: string) =>
+    supabaseAdmin
       .from("restaurant_members")
       .select(
         `
@@ -213,7 +143,174 @@ teamRouter.get("/", async (req: Request, res: Response) => {
         `,
       )
       .eq("restaurant_id", restaurantId)
-      .order("created_at", { ascending: true });
+      .order("created_at", { ascending: true }),
+
+  listActiveMemberUserIds: async (restaurantId: string) =>
+    supabaseAdmin
+      .from("restaurant_members")
+      .select("user_id")
+      .eq("restaurant_id", restaurantId)
+      .eq("is_active", true),
+
+  getProfilesByIds: async (userIds: string[]) =>
+    supabaseAdmin
+      .from("profiles")
+      .select("id, email, full_name, phone, avatar_url")
+      .in("id", userIds),
+
+  getProfileEmailsByIds: async (userIds: string[]) =>
+    supabaseAdmin.from("profiles").select("id, email").in("id", userIds),
+
+  listInvitationsByRestaurant: async (restaurantId: string) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .select(
+        "id, restaurant_id, email, full_name, phone, role, status, expires_at, accepted_at, accepted_user_id, created_at, updated_at",
+      )
+      .eq("restaurant_id", restaurantId)
+      .neq("role", "owner")
+      .order("created_at", { ascending: false }),
+
+  findPendingInvitationByEmail: async (
+    restaurantId: string,
+    email: string,
+    nowIso: string,
+  ) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .select("id")
+      .eq("restaurant_id", restaurantId)
+      .eq("email", email)
+      .eq("status", "pending")
+      .gt("expires_at", nowIso)
+      .maybeSingle(),
+
+  createInvitation: async (payload: {
+    restaurant_id: string;
+    invited_by: string;
+    email: string;
+    full_name: string;
+    phone: string | null;
+    role: AssignableTeamRole;
+    token_hash: string;
+    status: "pending";
+    expires_at: string;
+  }) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .insert(payload)
+      .select("id, created_at, expires_at, status")
+      .single(),
+
+  findInvitationInRestaurant: async (
+    invitationId: string,
+    restaurantId: string,
+  ) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .select("id, restaurant_id, status, email, full_name, role, expires_at")
+      .eq("id", invitationId)
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle(),
+
+  renewInvitationInRestaurant: async (
+    invitationId: string,
+    restaurantId: string,
+    patch: {
+      token_hash: string;
+      expires_at: string;
+      status: "pending";
+      updated_at: string;
+    },
+  ) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .update(patch)
+      .eq("id", invitationId)
+      .eq("restaurant_id", restaurantId)
+      .in("status", ["pending", "expired"])
+      .select("id, expires_at, status")
+      .maybeSingle(),
+
+  revokeInvitationInRestaurant: async (
+    invitationId: string,
+    restaurantId: string,
+    updatedAt: string,
+  ) =>
+    supabaseAdmin
+      .from("team_invitations")
+      .update({ status: "revoked", updated_at: updatedAt })
+      .eq("id", invitationId)
+      .eq("restaurant_id", restaurantId)
+      .in("status", ["pending", "expired"])
+      .select("id, status")
+      .maybeSingle(),
+
+  findMemberInRestaurant: async (memberId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("restaurant_members")
+      .select("id, user_id, role, is_active")
+      .eq("id", memberId)
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle(),
+
+  updateMemberStatusInRestaurant: async (
+    memberId: string,
+    restaurantId: string,
+    isActive: boolean,
+    updatedAt: string,
+  ) =>
+    supabaseAdmin
+      .from("restaurant_members")
+      .update({ is_active: isActive, updated_at: updatedAt })
+      .eq("id", memberId)
+      .eq("restaurant_id", restaurantId)
+      .select("id, is_active")
+      .maybeSingle(),
+
+  updateMemberRoleInRestaurant: async (
+    memberId: string,
+    restaurantId: string,
+    role: AssignableTeamRole,
+    updatedAt: string,
+  ) =>
+    supabaseAdmin
+      .from("restaurant_members")
+      .update({ role, updated_at: updatedAt })
+      .eq("id", memberId)
+      .eq("restaurant_id", restaurantId)
+      .select("id, role")
+      .maybeSingle(),
+
+  deleteMemberInRestaurant: async (memberId: string, restaurantId: string) =>
+    supabaseAdmin
+      .from("restaurant_members")
+      .delete()
+      .eq("id", memberId)
+      .eq("restaurant_id", restaurantId),
+};
+
+// ─────────────────────────────────────────────
+// GET /api/v1/team
+// Listar miembros del restaurante
+// ─────────────────────────────────────────────
+
+teamRouter.get("/", async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (!requirePermission(req, res, "team.view")) return;
+
+  const restaurantId = getRestaurantId(req);
+
+  if (!restaurantId) {
+    return res.status(401).json({
+      success: false,
+      error: "No se pudo identificar el restaurante.",
+    });
+  }
+
+  try {
+    const { data: memberships, error: membersError } =
+      await teamDb.listMembersByRestaurant(restaurantId);
 
     if (membersError) throw membersError;
 
@@ -228,10 +325,8 @@ teamRouter.get("/", async (req: Request, res: Response) => {
       new Set(memberships.map((member) => member.user_id)),
     );
 
-    const { data: profiles, error: profilesError } = await supabaseAdmin
-      .from("profiles")
-      .select("id, email, full_name, phone, avatar_url")
-      .in("id", userIds);
+    const { data: profiles, error: profilesError } =
+      await teamDb.getProfilesByIds(userIds);
 
     if (profilesError) throw profilesError;
 
@@ -260,10 +355,11 @@ teamRouter.get("/", async (req: Request, res: Response) => {
 
 // ─────────────────────────────────────────────
 // GET /api/v1/team/invitations
-// Listar invitaciones del restaurante
+// Listar invitaciones del restaurante (solo lectura)
 // ─────────────────────────────────────────────
 
 teamRouter.get("/invitations", async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
   if (!requirePermission(req, res, "team.view")) return;
 
   const restaurantId = getRestaurantId(req);
@@ -276,33 +372,30 @@ teamRouter.get("/invitations", async (req: Request, res: Response) => {
   }
 
   try {
-    const now = new Date().toISOString();
-
-    const { error: expireError } = await supabaseAdmin
-      .from("team_invitations")
-      .update({
-        status: "expired",
-        updated_at: now,
-      })
-      .eq("restaurant_id", restaurantId)
-      .eq("status", "pending")
-      .lte("expires_at", now);
-
-    if (expireError) throw expireError;
-
-    const { data, error } = await supabaseAdmin
-      .from("team_invitations")
-      .select(
-        "id, restaurant_id, email, full_name, phone, role, status, expires_at, accepted_at, accepted_user_id, created_at, updated_at, email_sent_at, email_error",
-      )
-      .eq("restaurant_id", restaurantId)
-      .order("created_at", { ascending: false });
+    const nowMs = Date.now();
+    const { data, error } =
+      await teamDb.listInvitationsByRestaurant(restaurantId);
 
     if (error) throw error;
 
+    const normalized = (data ?? []).map((item) => {
+      const expiresAtMs = new Date(item.expires_at).getTime();
+      const effectiveStatus =
+        item.status === "pending" &&
+        Number.isFinite(expiresAtMs) &&
+        expiresAtMs <= nowMs
+          ? "expired"
+          : item.status;
+
+      return {
+        ...item,
+        status: effectiveStatus,
+      };
+    });
+
     return res.json({
       success: true,
-      data: data ?? [],
+      data: normalized,
     });
   } catch (error) {
     console.error("GET /team/invitations failed:", error);
@@ -316,42 +409,43 @@ teamRouter.get("/invitations", async (req: Request, res: Response) => {
 
 // ─────────────────────────────────────────────
 // POST /api/v1/team/invitations
-// Crear miembro o generar invitación
+// Crear invitación mediante enlace compartible (almacena únicamente token_hash)
 // ─────────────────────────────────────────────
 
 teamRouter.post(
   "/invitations",
+  teamInvitationMutationLimiter,
   async (
     req: Request<Record<string, string>, unknown, CreateTeamInvitationBody>,
     res: Response,
   ) => {
+    res.set("Cache-Control", "no-store");
     if (!requirePermission(req, res, "team.invite")) return;
 
     const restaurantId = getRestaurantId(req);
+    const invitedBy = req.user?.id;
 
-    if (!restaurantId) {
+    if (!restaurantId || !invitedBy) {
       return res.status(401).json({
         success: false,
-        error: "No se pudo identificar el restaurante.",
+        error: "No se pudo identificar el restaurante o el usuario.",
       });
     }
 
-    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const body =
+      req.body && typeof req.body === "object"
+        ? (req.body as CreateTeamInvitationBody)
+        : {};
 
-    const email =
-      typeof req.body?.email === "string"
-        ? req.body.email.trim().toLowerCase()
-        : "";
-
-    const phone =
-      typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
-
-    const role = req.body?.role;
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const email = normalizeEmail(body.email);
+    const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+    const role = body.role;
 
     if (
       !name ||
       name.length > 120 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !isValidEmail(email) ||
       phone.length > 40 ||
       !isAssignableRole(role)
     ) {
@@ -371,23 +465,43 @@ teamRouter.post(
     if (!process.env.FOOD360_ADMIN_URL) {
       return res.status(500).json({
         success: false,
-        error: "Falta configurar FOOD360_ADMIN_URL en el backend.",
+        error: "El servicio de invitaciones no está configurado correctamente.",
       });
     }
 
     try {
-      const invitedBy = await getAuthenticatedUserId(req);
       const now = new Date().toISOString();
 
-      // Evitar invitaciones pendientes duplicadas para el mismo correo.
-      const { data: pending, error: pendingError } = await supabaseAdmin
-        .from("team_invitations")
-        .select("id")
-        .eq("restaurant_id", restaurantId)
-        .eq("email", email)
-        .eq("status", "pending")
-        .gt("expires_at", now)
-        .maybeSingle();
+      // 1. Verificar únicamente dentro de ESTE restaurante si ya es miembro activo.
+      // Nunca se consulta globalmente profiles ni se revela si el correo existe en Food360.
+      const { data: activeMembers, error: activeMembersError } =
+        await teamDb.listActiveMemberUserIds(restaurantId);
+      if (activeMembersError) throw activeMembersError;
+
+      const activeUserIds = Array.from(
+        new Set((activeMembers ?? []).map((member) => member.user_id)),
+      );
+
+      if (activeUserIds.length > 0) {
+        const { data: memberProfiles, error: memberProfilesError } =
+          await teamDb.getProfileEmailsByIds(activeUserIds);
+        if (memberProfilesError) throw memberProfilesError;
+
+        const alreadyActiveMember = (memberProfiles ?? []).some(
+          (profile) => normalizeEmail(profile.email) === email,
+        );
+
+        if (alreadyActiveMember) {
+          return res.status(409).json({
+            success: false,
+            error: "Esta persona ya pertenece a este restaurante.",
+          });
+        }
+      }
+
+      // 2. Evitar invitaciones pendientes duplicadas para el mismo correo en este restaurante.
+      const { data: pending, error: pendingError } =
+        await teamDb.findPendingInvitationByEmail(restaurantId, email, now);
 
       if (pendingError) throw pendingError;
 
@@ -395,103 +509,11 @@ teamRouter.post(
         return res.status(409).json({
           success: false,
           error:
-            "Ya hay una invitación pendiente para este correo. Puedes generar un enlace nuevo desde la lista de invitaciones.",
+            "Ya hay una invitación pendiente para este correo. Puedes generar un nuevo enlace desde la lista de invitaciones.",
         });
       }
 
-      // Si la cuenta ya existe, añadimos la membresía sin crear otra cuenta.
-      const { data: existingProfile, error: profileError } = await supabaseAdmin
-        .from("profiles")
-        .select("id, email, full_name")
-        .ilike("email", email)
-        .maybeSingle();
-
-      if (profileError) throw profileError;
-
-      if (existingProfile) {
-        const { data: existingMembership, error: membershipError } =
-          await supabaseAdmin
-            .from("restaurant_members")
-            .select("id, role, is_active")
-            .eq("restaurant_id", restaurantId)
-            .eq("user_id", existingProfile.id)
-            .maybeSingle();
-
-        if (membershipError) throw membershipError;
-
-        if (existingMembership?.is_active) {
-          return res.status(409).json({
-            success: false,
-            error: "Esta persona ya pertenece a este restaurante.",
-          });
-        }
-
-        if (existingMembership) {
-          const { data: updated, error: updateError } = await supabaseAdmin
-            .from("restaurant_members")
-            .update({
-              role,
-              is_active: true,
-              updated_at: now,
-            })
-            .eq("id", existingMembership.id)
-            .select("id")
-            .single();
-
-          if (updateError) throw updateError;
-
-          return res.status(200).json({
-            success: true,
-            data: {
-              invitationId: null,
-              memberId: updated.id,
-              email,
-              name: existingProfile.full_name || name,
-              role,
-              accountAlreadyExists: true,
-              inviteUrl: null,
-              expiresAt: null,
-              status: "accepted",
-              emailSent: false,
-              emailSentAt: null,
-              emailError: null,
-            },
-          });
-        }
-
-        const { data: membership, error: insertError } = await supabaseAdmin
-          .from("restaurant_members")
-          .insert({
-            restaurant_id: restaurantId,
-            user_id: existingProfile.id,
-            role,
-            is_active: true,
-          })
-          .select("id")
-          .single();
-
-        if (insertError) throw insertError;
-
-        return res.status(201).json({
-          success: true,
-          data: {
-            invitationId: null,
-            memberId: membership.id,
-            email,
-            name: existingProfile.full_name || name,
-            role,
-            accountAlreadyExists: true,
-            inviteUrl: null,
-            expiresAt: null,
-            status: "accepted",
-            emailSent: false,
-            emailSentAt: null,
-            emailError: null,
-          },
-        });
-      }
-
-      // Cuenta nueva: generar token y guardar solamente su hash.
+      // 3. Generar token criptográfico y persistir exclusivamente su hash SHA-256.
       const token = createInvitationToken();
       const tokenHash = hashInvitationToken(token);
       const inviteUrl = getInvitationUrl(token);
@@ -500,9 +522,8 @@ teamRouter.post(
         Date.now() + INVITATION_EXPIRY_DAYS * 24 * 60 * 60 * 1000,
       ).toISOString();
 
-      const { data: invitation, error: insertError } = await supabaseAdmin
-        .from("team_invitations")
-        .insert({
+      const { data: invitation, error: insertError } =
+        await teamDb.createInvitation({
           restaurant_id: restaurantId,
           invited_by: invitedBy,
           email,
@@ -512,21 +533,11 @@ teamRouter.post(
           token_hash: tokenHash,
           status: "pending",
           expires_at: expiresAt,
-        })
-        .select("id, created_at, expires_at, status")
-        .single();
+        });
 
       if (insertError) throw insertError;
 
-      // Enviar después de guardar la invitación.
-      // Un fallo SMTP no elimina el registro ni invalida el enlace.
-      const emailDelivery = await deliverInvitationEmail(invitation.id, {
-        to: email,
-        name,
-        role,
-        inviteUrl,
-      });
-
+      // 4. Devolver el enlace únicamente en esta respuesta de creación para compartirlo manualmente.
       return res.status(201).json({
         success: true,
         data: {
@@ -539,7 +550,6 @@ teamRouter.post(
           inviteUrl,
           expiresAt: invitation.expires_at,
           status: invitation.status,
-          ...emailDelivery,
         },
       });
     } catch (error) {
@@ -555,12 +565,14 @@ teamRouter.post(
 
 // ─────────────────────────────────────────────
 // POST /api/v1/team/invitations/:id/link
-// Renovar enlace y enviar correo nuevamente
+// Rotar token y devolver nuevo enlace compartible (invalida el enlace anterior)
 // ─────────────────────────────────────────────
 
 teamRouter.post(
   "/invitations/:id/link",
+  teamInvitationMutationLimiter,
   async (req: Request<{ id: string }>, res: Response) => {
+    res.set("Cache-Control", "no-store");
     if (!requirePermission(req, res, "team.invite")) return;
 
     const restaurantId = getRestaurantId(req);
@@ -576,17 +588,13 @@ teamRouter.post(
     if (!process.env.FOOD360_ADMIN_URL) {
       return res.status(500).json({
         success: false,
-        error: "Falta configurar FOOD360_ADMIN_URL.",
+        error: "El servicio de invitaciones no está configurado correctamente.",
       });
     }
 
     try {
-      const { data: invitation, error: lookupError } = await supabaseAdmin
-        .from("team_invitations")
-        .select("id, status, email, full_name, role")
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle();
+      const { data: invitation, error: lookupError } =
+        await teamDb.findInvitationInRestaurant(id, restaurantId);
 
       if (lookupError) throw lookupError;
 
@@ -594,6 +602,13 @@ teamRouter.post(
         return res.status(404).json({
           success: false,
           error: "No se encontró la invitación.",
+        });
+      }
+
+      if (!canManageInvitationRole(req.userRole, invitation.role)) {
+        return res.status(403).json({
+          success: false,
+          error: "No tienes permisos para gestionar esta invitación.",
         });
       }
 
@@ -619,21 +634,13 @@ teamRouter.post(
         Date.now() + INVITATION_EXPIRY_DAYS * 24 * 60 * 60 * 1000,
       ).toISOString();
 
-      const { data, error: updateError } = await supabaseAdmin
-        .from("team_invitations")
-        .update({
+      const { data, error: updateError } =
+        await teamDb.renewInvitationInRestaurant(id, restaurantId, {
           token_hash: tokenHash,
           expires_at: expiresAt,
           status: "pending",
           updated_at: new Date().toISOString(),
-          email_sent_at: null,
-          email_error: null,
-        })
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .in("status", ["pending", "expired"])
-        .select("id, expires_at")
-        .maybeSingle();
+        });
 
       if (updateError) throw updateError;
 
@@ -644,20 +651,13 @@ teamRouter.post(
         });
       }
 
-      const emailDelivery = await deliverInvitationEmail(data.id, {
-        to: invitation.email,
-        name: invitation.full_name,
-        role: invitation.role,
-        inviteUrl,
-      });
-
       return res.json({
         success: true,
         data: {
           invitationId: data.id,
           inviteUrl,
           expiresAt: data.expires_at,
-          ...emailDelivery,
+          status: "pending" as const,
         },
       });
     } catch (error) {
@@ -665,7 +665,7 @@ teamRouter.post(
 
       return res.status(500).json({
         success: false,
-        error: "No se pudo generar un enlace nuevo.",
+        error: "No se pudo generar un nuevo enlace de invitación.",
       });
     }
   },
@@ -678,7 +678,9 @@ teamRouter.post(
 
 teamRouter.post(
   "/invitations/:id/revoke",
+  teamInvitationMutationLimiter,
   async (req: Request<{ id: string }>, res: Response) => {
+    res.set("Cache-Control", "no-store");
     if (!requirePermission(req, res, "team.invite")) return;
 
     const restaurantId = getRestaurantId(req);
@@ -692,17 +694,30 @@ teamRouter.post(
     }
 
     try {
-      const { data, error } = await supabaseAdmin
-        .from("team_invitations")
-        .update({
-          status: "revoked",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .in("status", ["pending", "expired"])
-        .select("id, status")
-        .maybeSingle();
+      const { data: invitation, error: lookupError } =
+        await teamDb.findInvitationInRestaurant(id, restaurantId);
+
+      if (lookupError) throw lookupError;
+
+      if (!invitation) {
+        return res.status(404).json({
+          success: false,
+          error: "No se encontró la invitación.",
+        });
+      }
+
+      if (!canManageInvitationRole(req.userRole, invitation.role)) {
+        return res.status(403).json({
+          success: false,
+          error: "No tienes permisos para revocar esta invitación.",
+        });
+      }
+
+      const { data, error } = await teamDb.revokeInvitationInRestaurant(
+        id,
+        restaurantId,
+        new Date().toISOString(),
+      );
 
       if (error) throw error;
 
@@ -730,7 +745,7 @@ teamRouter.post(
 
 // ─────────────────────────────────────────────
 // PATCH /api/v1/team/:id/status
-// Activar o desactivar un miembro
+// Activar o desactivar un miembro (solo owner; no puede modificarse a sí mismo ni al owner)
 // ─────────────────────────────────────────────
 
 teamRouter.patch(
@@ -739,6 +754,7 @@ teamRouter.patch(
     req: Request<{ id: string }, unknown, UpdateTeamMemberStatusBody>,
     res: Response,
   ) => {
+    res.set("Cache-Control", "no-store");
     if (req.userRole !== "owner") {
       return res.status(403).json({
         success: false,
@@ -748,7 +764,8 @@ teamRouter.patch(
 
     const restaurantId = getRestaurantId(req);
     const { id } = req.params;
-    const { isActive } = req.body;
+    const isActive =
+      req.body && typeof req.body === "object" ? req.body.isActive : undefined;
 
     if (!restaurantId) {
       return res.status(401).json({
@@ -765,12 +782,8 @@ teamRouter.patch(
     }
 
     try {
-      const { data: member, error: memberError } = await supabaseAdmin
-        .from("restaurant_members")
-        .select("id, role")
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle();
+      const { data: member, error: memberError } =
+        await teamDb.findMemberInRestaurant(id, restaurantId);
 
       if (memberError) throw memberError;
 
@@ -781,23 +794,20 @@ teamRouter.patch(
         });
       }
 
-      if (member.role === "owner") {
+      if (member.role === "owner" || member.user_id === req.user.id) {
         return res.status(403).json({
           success: false,
-          error: "No se puede modificar el estado del propietario.",
+          error: "No se puede modificar el estado del propietario ni tu propio acceso.",
         });
       }
 
-      const { data, error: updateError } = await supabaseAdmin
-        .from("restaurant_members")
-        .update({
-          is_active: isActive,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .select("id, is_active")
-        .maybeSingle();
+      const { data, error: updateError } =
+        await teamDb.updateMemberStatusInRestaurant(
+          id,
+          restaurantId,
+          isActive,
+          new Date().toISOString(),
+        );
 
       if (updateError) throw updateError;
 
@@ -825,7 +835,7 @@ teamRouter.patch(
 
 // ─────────────────────────────────────────────
 // PATCH /api/v1/team/:id/role
-// Modificar el rol de un miembro
+// Modificar el rol de un miembro (respeta jerarquía y prohíbe auto-cambio)
 // ─────────────────────────────────────────────
 
 teamRouter.patch(
@@ -834,11 +844,12 @@ teamRouter.patch(
     req: Request<{ id: string }, unknown, UpdateTeamMemberRoleBody>,
     res: Response,
   ) => {
+    res.set("Cache-Control", "no-store");
     if (!requirePermission(req, res, "team.update_role")) return;
 
     const restaurantId = getRestaurantId(req);
     const { id } = req.params;
-    const role = req.body?.role;
+    const role = req.body && typeof req.body === "object" ? req.body.role : undefined;
 
     if (!restaurantId) {
       return res.status(401).json({
@@ -862,12 +873,8 @@ teamRouter.patch(
     }
 
     try {
-      const { data: member, error: memberError } = await supabaseAdmin
-        .from("restaurant_members")
-        .select("id, role")
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle();
+      const { data: member, error: memberError } =
+        await teamDb.findMemberInRestaurant(id, restaurantId);
 
       if (memberError) throw memberError;
 
@@ -878,6 +885,13 @@ teamRouter.patch(
         });
       }
 
+      if (member.user_id === req.user.id) {
+        return res.status(403).json({
+          success: false,
+          error: "No puedes modificar tu propio rol.",
+        });
+      }
+
       if (member.role === "owner") {
         return res.status(403).json({
           success: false,
@@ -885,16 +899,20 @@ teamRouter.patch(
         });
       }
 
-      const { data, error: updateError } = await supabaseAdmin
-        .from("restaurant_members")
-        .update({
+      if (member.role === "admin" && req.userRole !== "owner") {
+        return res.status(403).json({
+          success: false,
+          error: "Solo el propietario puede modificar el rol de un administrador.",
+        });
+      }
+
+      const { data, error: updateError } =
+        await teamDb.updateMemberRoleInRestaurant(
+          id,
+          restaurantId,
           role,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .select("id, role")
-        .maybeSingle();
+          new Date().toISOString(),
+        );
 
       if (updateError) throw updateError;
 
@@ -922,12 +940,13 @@ teamRouter.patch(
 
 // ─────────────────────────────────────────────
 // DELETE /api/v1/team/:id
-// Eliminar pertenencia al restaurante
+// Eliminar pertenencia al restaurante (solo owner; no puede eliminarse a sí mismo ni al owner)
 // ─────────────────────────────────────────────
 
 teamRouter.delete(
   "/:id",
   async (req: Request<{ id: string }>, res: Response) => {
+    res.set("Cache-Control", "no-store");
     if (!requirePermission(req, res, "team.remove")) return;
 
     const restaurantId = getRestaurantId(req);
@@ -948,12 +967,8 @@ teamRouter.delete(
     }
 
     try {
-      const { data: member, error: memberError } = await supabaseAdmin
-        .from("restaurant_members")
-        .select("id, role")
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle();
+      const { data: member, error: memberError } =
+        await teamDb.findMemberInRestaurant(id, restaurantId);
 
       if (memberError) throw memberError;
 
@@ -964,18 +979,17 @@ teamRouter.delete(
         });
       }
 
-      if (member.role === "owner") {
+      if (member.role === "owner" || member.user_id === req.user.id) {
         return res.status(403).json({
           success: false,
           error: "No se puede eliminar la pertenencia del propietario.",
         });
       }
 
-      const { error: deleteError } = await supabaseAdmin
-        .from("restaurant_members")
-        .delete()
-        .eq("id", id)
-        .eq("restaurant_id", restaurantId);
+      const { error: deleteError } = await teamDb.deleteMemberInRestaurant(
+        id,
+        restaurantId,
+      );
 
       if (deleteError) throw deleteError;
 

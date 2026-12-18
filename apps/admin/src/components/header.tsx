@@ -11,11 +11,13 @@ import {
   LogOut,
   Menu,
   ChevronRight,
+  Shield,
 } from "lucide-react";
 import type { User as SupabaseUser } from "@supabase/supabase-js";
 
 import { ThemeToggle } from "@food360/theme";
 import { NotificationsBell } from "@/components/dashboard/notifications-bell";
+import { RestaurantSwitcher } from "@/components/dashboard/restaurant-switcher";
 import { createClient } from "@/lib/supabase/client";
 import { useLogout } from "@/lib/hooks/use-logout";
 import {
@@ -193,11 +195,10 @@ export function Header({ isSidebarOpen, onToggleSidebar }: HeaderProps) {
 
   return (
     <header
-      className={`sticky top-0 z-40 flex h-16 items-center justify-between border-b border-border bg-card/80 px-4 backdrop-blur-md transition-all duration-300 sm:px-6 ${
-        isSidebarOpen
-          ? "pointer-events-none -translate-y-full opacity-0"
-          : "translate-y-0 opacity-100"
-      }`}
+      className={`sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between border-b border-border bg-card/80 px-4 backdrop-blur-md transition-all duration-300 sm:px-6 ${isSidebarOpen
+        ? "pointer-events-none -translate-y-full opacity-0"
+        : "translate-y-0 opacity-100"
+        }`}
     >
       {/* Izquierda: breadcrumb */}
       <div className="flex min-w-0 items-center gap-3">
@@ -227,8 +228,10 @@ export function Header({ isSidebarOpen, onToggleSidebar }: HeaderProps) {
         </div>
       </div>
 
-      {/* Derecha: tema, notificaciones y usuario */}
+      {/* Derecha: selector multi-restaurante, tema, notificaciones y usuario */}
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        <RestaurantSwitcher />
+
         <ThemeToggle />
 
         <NotificationsBell />
@@ -271,9 +274,8 @@ export function Header({ isSidebarOpen, onToggleSidebar }: HeaderProps) {
             </div>
 
             <ChevronDown
-              className={`h-3.5 w-3.5 text-muted-foreground transition-transform duration-200 ${
-                isProfileOpen ? "rotate-180" : ""
-              }`}
+              className={`h-3.5 w-3.5 text-muted-foreground transition-transform duration-200 ${isProfileOpen ? "rotate-180" : ""
+                }`}
             />
           </button>
 
@@ -338,6 +340,18 @@ export function Header({ isSidebarOpen, onToggleSidebar }: HeaderProps) {
                     <Settings className="h-4 w-4" />
                     <span>Configuración</span>
                   </Link>
+
+                  {userProfile?.isSuperadmin && (
+                    <Link
+                      href="/superadmin"
+                      role="menuitem"
+                      onClick={() => setIsProfileOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/10"
+                    >
+                      <Shield className="h-4 w-4" />
+                      <span>Panel Superadmin</span>
+                    </Link>
+                  )}
                 </div>
 
                 <div className="mx-3 h-px bg-border" />

@@ -308,17 +308,18 @@ export const notificationsDb = {
       .in("user_id", userIds)
       .eq("is_active", true),
 
-  getOrderPushSubscriptions: async (orderId: string) =>
+  getOrderPushSubscriptions: async (restaurantId: string, orderId: string) =>
     supabaseAdmin
       .from("order_push_subscriptions")
       .select("id, endpoint, p256dh, auth, failed_count")
+      .eq("restaurant_id", restaurantId)
       .eq("order_id", orderId)
       .eq("is_active", true),
 
   getRestaurantSlug: async (restaurantId: string) =>
     supabaseAdmin
       .from("restaurants")
-      .select("slug")
+      .select("slug, status")
       .eq("id", restaurantId)
       .maybeSingle(),
 
@@ -359,11 +360,17 @@ export const notificationsDb = {
     table: "staff_push_subscriptions" | "order_push_subscriptions",
     subscriptionId: string,
     patch: Record<string, unknown>,
-  ) =>
-    supabaseAdmin
+    restaurantId?: string,
+  ) => {
+    let query = supabaseAdmin
       .from(table)
       .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq("id", subscriptionId),
+      .eq("id", subscriptionId);
+    if (restaurantId) {
+      query = query.eq("restaurant_id", restaurantId);
+    }
+    return query;
+  },
 
   updateOutboxEvent: async (
     eventId: string,
@@ -372,11 +379,17 @@ export const notificationsDb = {
     supabaseAdmin
       .from("notification_events")
       .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq("id", eventId),
+      .eq("id", eventId)
+      .eq("status", "PROCESSING")
+      .select("id")
+      .maybeSingle(),
 };
+
+const inFlightEventIds = new Set<string>();
 
 async function deliverPushBatch(params: {
   eventId: string;
+  restaurantId: string;
   kind: "STAFF" | "ORDER";
   table: "staff_push_subscriptions" | "order_push_subscriptions";
   subscriptions: PushSubRow[];
@@ -386,10 +399,11 @@ async function deliverPushBatch(params: {
     return { retryableFailures: 0, lastError: null };
   }
 
-  const { data: priorAttempts } = await notificationsDb.getDeliveryAttempts(
-    params.eventId,
-    params.kind,
-  );
+  const { data: priorAttempts, error: priorError } =
+    await notificationsDb.getDeliveryAttempts(params.eventId, params.kind);
+  if (priorError) {
+    console.error("Error consultando intentos previos de Push:", priorError);
+  }
   const completedIds = new Set(
     ((priorAttempts ?? []) as DeliveryAttemptRow[])
       .filter((attempt) => attempt.status === "SENT" || attempt.status === "EXPIRED")
@@ -407,7 +421,7 @@ async function deliverPushBatch(params: {
       params.payload,
     );
 
-    await notificationsDb.recordDeliveryAttempt({
+    const { error: recordError } = await notificationsDb.recordDeliveryAttempt({
       event_id: params.eventId,
       subscription_kind: params.kind,
       subscription_id: sub.id,
@@ -415,25 +429,55 @@ async function deliverPushBatch(params: {
       http_status: outcome.httpStatus,
       error_message: outcome.ok ? null : outcome.error,
     });
+    if (recordError) {
+      console.error("Error registrando intento de entrega Push:", recordError);
+    }
 
     if (outcome.ok) {
-      await notificationsDb.updateSubscriptionAfterPush(params.table, sub.id, {
-        failed_count: 0,
-        last_error: null,
-        last_success_at: new Date().toISOString(),
-      });
+      const { error: subUpdateError } =
+        await notificationsDb.updateSubscriptionAfterPush(
+          params.table,
+          sub.id,
+          {
+            failed_count: 0,
+            last_error: null,
+            last_success_at: new Date().toISOString(),
+          },
+          params.restaurantId,
+        );
+      if (subUpdateError) {
+        console.error("Error actualizando suscripción Push:", subUpdateError);
+      }
     } else if (outcome.status === "EXPIRED") {
-      await notificationsDb.updateSubscriptionAfterPush(params.table, sub.id, {
-        is_active: false,
-        last_error: outcome.error,
-      });
+      const { error: subUpdateError } =
+        await notificationsDb.updateSubscriptionAfterPush(
+          params.table,
+          sub.id,
+          {
+            is_active: false,
+            last_error: outcome.error,
+          },
+          params.restaurantId,
+        );
+      if (subUpdateError) {
+        console.error("Error desactivando suscripción Push expirada:", subUpdateError);
+      }
     } else {
       const nextFailedCount = (sub.failed_count ?? 0) + 1;
-      await notificationsDb.updateSubscriptionAfterPush(params.table, sub.id, {
-        failed_count: nextFailedCount,
-        last_error: outcome.error,
-        ...(nextFailedCount >= 10 ? { is_active: false } : {}),
-      });
+      const { error: subUpdateError } =
+        await notificationsDb.updateSubscriptionAfterPush(
+          params.table,
+          sub.id,
+          {
+            failed_count: nextFailedCount,
+            last_error: outcome.error,
+            ...(nextFailedCount >= 10 ? { is_active: false } : {}),
+          },
+          params.restaurantId,
+        );
+      if (subUpdateError) {
+        console.error("Error actualizando contador de fallos Push:", subUpdateError);
+      }
       if (outcome.retryable) {
         retryableFailures += 1;
         lastError = outcome.error;
@@ -447,6 +491,15 @@ async function deliverPushBatch(params: {
 export async function processSingleNotificationEvent(
   event: OutboxEventRow,
 ): Promise<"processed" | "failed"> {
+  if (event.status !== "PROCESSING") {
+    return "failed";
+  }
+
+  if (inFlightEventIds.has(event.id)) {
+    return "failed";
+  }
+
+  inFlightEventIds.add(event.id);
   const payload = event.payload ?? {};
   const publicOrderCode = getPayloadString(payload, "public_order_code");
   let retryableFailures = 0;
@@ -514,6 +567,7 @@ export async function processSingleNotificationEvent(
 
           const batchResult = await deliverPushBatch({
             eventId: event.id,
+            restaurantId: event.restaurant_id,
             kind: "STAFF",
             table: "staff_push_subscriptions",
             subscriptions: (staffSubs ?? []) as PushSubRow[],
@@ -538,7 +592,10 @@ export async function processSingleNotificationEvent(
     const customerCopy = buildCustomerPushCopy(event);
     if (customerCopy && event.order_id && isWebPushConfigured()) {
       const { data: orderSubs, error: orderSubsError } =
-        await notificationsDb.getOrderPushSubscriptions(event.order_id);
+        await notificationsDb.getOrderPushSubscriptions(
+          event.restaurant_id,
+          event.order_id,
+        );
       if (orderSubsError) throw orderSubsError;
 
       const subs = (orderSubs ?? []) as PushSubRow[];
@@ -546,35 +603,45 @@ export async function processSingleNotificationEvent(
         const { data: restaurant } = await notificationsDb.getRestaurantSlug(
           event.restaurant_id,
         );
-        const slug =
-          restaurant && typeof restaurant.slug === "string"
-            ? restaurant.slug
-            : null;
-        const clientUrl =
-          slug && publicOrderCode
-            ? `/${encodeURIComponent(slug)}/order/${encodeURIComponent(publicOrderCode)}`
-            : publicOrderCode
-              ? `/order/${encodeURIComponent(publicOrderCode)}`
-              : "/order";
+        const restaurantRow = restaurant as {
+          slug?: string | null;
+          status?: string | null;
+        } | null;
+        if (restaurantRow?.status === "suspended") {
+          // Defensa en profundidad adicional al filtro de claim_notification_events (M2).
+          // No emitir Web Push para restaurantes suspendidos.
+        } else {
+          const slug =
+            restaurantRow && typeof restaurantRow.slug === "string"
+              ? restaurantRow.slug
+              : null;
+          const clientUrl =
+            slug && publicOrderCode
+              ? `/${encodeURIComponent(slug)}/order/${encodeURIComponent(publicOrderCode)}`
+              : publicOrderCode
+                ? `/order/${encodeURIComponent(publicOrderCode)}`
+                : "/order";
 
-        const batchResult = await deliverPushBatch({
-          eventId: event.id,
-          kind: "ORDER",
-          table: "order_push_subscriptions",
-          subscriptions: subs,
-          payload: {
-            title: customerCopy.title,
-            body: customerCopy.body,
-            url: clientUrl,
-            tag: `order:${event.idempotency_key}`,
-            eventType: event.event_type,
-            orderId: event.order_id,
-            orderCode: publicOrderCode,
-          },
-        });
+          const batchResult = await deliverPushBatch({
+            eventId: event.id,
+            restaurantId: event.restaurant_id,
+            kind: "ORDER",
+            table: "order_push_subscriptions",
+            subscriptions: subs,
+            payload: {
+              title: customerCopy.title,
+              body: customerCopy.body,
+              url: clientUrl,
+              tag: `order:${event.idempotency_key}`,
+              eventType: event.event_type,
+              orderId: event.order_id,
+              orderCode: publicOrderCode,
+            },
+          });
 
-        retryableFailures += batchResult.retryableFailures;
-        lastError = batchResult.lastError ?? lastError;
+          retryableFailures += batchResult.retryableFailures;
+          lastError = batchResult.lastError ?? lastError;
+        }
       }
     }
 
@@ -617,6 +684,8 @@ export async function processSingleNotificationEvent(
       });
 
     return "failed";
+  } finally {
+    inFlightEventIds.delete(event.id);
   }
 }
 
